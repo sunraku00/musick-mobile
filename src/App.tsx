@@ -78,6 +78,14 @@ export const App: React.FC = () => {
   const npBodyRef = useRef<HTMLDivElement | null>(null);
   const npOverlayRef = useRef<HTMLDivElement | null>(null);
   const dragListRef = useRef<HTMLDivElement | null>(null);
+  const rowSwipeRef = useRef<{
+    trackId: string;
+    startX: number;
+    startY: number;
+    startTime: number;
+    axis: 'none' | 'x' | 'y';
+    offset: number;
+  } | null>(null);
   const [dragState, setDragState] = useState<{
     listKey: 'liked' | 'playlist';
     fromIndex: number;
@@ -479,10 +487,6 @@ export const App: React.FC = () => {
       dragState.overIndex === dragConfig.index &&
       dragState.fromIndex < dragConfig.index;
 
-    let swipeStartX = 0;
-    let swipeStartY = 0;
-    let swipingRight = false;
-
     return (
       <div key={track.id} className="track-swipe-wrap">
         <div className="track-swipe-bg" aria-hidden="true">+ Antrean</div>
@@ -491,46 +495,59 @@ export const App: React.FC = () => {
           onTouchStart={(e) => {
             const target = e.target as HTMLElement | null;
             if (target?.closest('.drag-handle-btn')) return;
-            swipeStartX = e.touches[0]?.clientX ?? 0;
-            swipeStartY = e.touches[0]?.clientY ?? 0;
-            swipingRight = false;
+            rowSwipeRef.current = {
+              trackId: track.id,
+              startX: e.touches[0]?.clientX ?? 0,
+              startY: e.touches[0]?.clientY ?? 0,
+              startTime: Date.now(),
+              axis: 'none',
+              offset: 0,
+            };
           }}
           onTouchMove={(e) => {
-            if (!swipeStartX && !swipeStartY) return;
-            const curX = e.touches[0]?.clientX ?? swipeStartX;
-            const curY = e.touches[0]?.clientY ?? swipeStartY;
-            const dx = curX - swipeStartX;
-            const dy = curY - swipeStartY;
-            if (!swipingRight && dx > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-              swipingRight = true;
+            const s = rowSwipeRef.current;
+            if (!s || s.trackId !== track.id) return;
+            const curX = e.touches[0]?.clientX ?? s.startX;
+            const curY = e.touches[0]?.clientY ?? s.startY;
+            const dx = curX - s.startX;
+            const dy = curY - s.startY;
+
+            if (s.axis === 'none') {
+              if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+                s.axis = 'y';
+                return;
+              }
+              if (dx > 8 && Math.abs(dx) > Math.abs(dy) * 1.05) {
+                s.axis = 'x';
+              }
             }
-            if (swipingRight) {
-              const offset = Math.max(0, Math.min(dx, 92));
+
+            if (s.axis === 'x') {
+              const clamped = Math.max(0, dx <= 76 ? dx : 76 + (dx - 76) * 0.25);
+              s.offset = Math.min(clamped, 108);
               e.currentTarget.classList.add('is-swiping');
-              e.currentTarget.style.transform = `translate3d(${offset}px, 0, 0)`;
+              e.currentTarget.style.transform = `translate3d(${s.offset}px, 0, 0)`;
             }
           }}
           onTouchEnd={(e) => {
             const el = e.currentTarget;
             el.classList.remove('is-swiping');
             el.style.transform = '';
-            if (swipingRight) {
-              const endX = e.changedTouches[0]?.clientX ?? swipeStartX;
-              if (endX - swipeStartX > 56) {
+            const s = rowSwipeRef.current;
+            rowSwipeRef.current = null;
+            if (s && s.trackId === track.id && s.axis === 'x') {
+              const elapsed = Math.max(1, Date.now() - s.startTime);
+              const velocity = s.offset / elapsed;
+              if (s.offset > 52 || velocity > 0.3) {
                 machine.addToQueue(track);
                 showToast('Ditambahkan ke antrean');
               }
             }
-            swipingRight = false;
-            swipeStartX = 0;
-            swipeStartY = 0;
           }}
           onTouchCancel={(e) => {
             e.currentTarget.classList.remove('is-swiping');
             e.currentTarget.style.transform = '';
-            swipingRight = false;
-            swipeStartX = 0;
-            swipeStartY = 0;
+            rowSwipeRef.current = null;
           }}
         >
         {dragConfig && (
