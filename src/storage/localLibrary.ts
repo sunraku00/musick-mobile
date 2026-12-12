@@ -172,6 +172,39 @@ export function removeTrackFromPlaylist(
   });
 }
 
+export function reorderItems<T>(items: readonly T[], fromIndex: number, toIndex: number): T[] {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex >= items.length ||
+    fromIndex === toIndex
+  ) {
+    return [...items];
+  }
+  const next = [...items];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+export function reorderPlaylistTracks(
+  playlists: readonly LocalPlaylist[],
+  playlistId: string,
+  fromIndex: number,
+  toIndex: number
+): LocalPlaylist[] {
+  const now = new Date().toISOString();
+  return playlists.map((p) => {
+    if (p.id !== playlistId) return p;
+    return {
+      ...p,
+      tracks: reorderItems(p.tracks, fromIndex, toIndex),
+      updatedAt: now,
+    };
+  });
+}
+
 function normalizeImportedTrack(raw: unknown): Track | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;

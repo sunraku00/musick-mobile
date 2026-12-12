@@ -15,6 +15,8 @@ import {
   recordHistoryTrack,
   recordSearchQuery,
   removeTrackFromPlaylist,
+  reorderItems,
+  reorderPlaylistTracks,
   saveLibrary,
   savePlayerSnapshot,
   toggleLikedTrack,
@@ -73,6 +75,12 @@ export const App: React.FC = () => {
   const npDraggingRef = useRef(false);
   const npBodyRef = useRef<HTMLDivElement | null>(null);
   const npOverlayRef = useRef<HTMLDivElement | null>(null);
+  const dragListRef = useRef<HTMLDivElement | null>(null);
+  const [dragState, setDragState] = useState<{
+    listKey: 'liked' | 'playlist';
+    fromIndex: number;
+    overIndex: number;
+  } | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -410,11 +418,83 @@ export const App: React.FC = () => {
     (p) => p.id === selectedPlaylistId
   );
 
-  const renderTrackRow = (track: Track, onPlay: () => void, extraAction?: React.ReactNode) => {
+  const getDropIndexFromY = (clientY: number): number => {
+    const container = dragListRef.current;
+    if (!container) return 0;
+    const rows = Array.from(container.children) as HTMLElement[];
+    for (let i = 0; i < rows.length; i++) {
+      const rect = rows[i].getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) {
+        return i;
+      }
+    }
+    return Math.max(0, rows.length - 1);
+  };
+
+  const renderTrackRow = (
+    track: Track,
+    onPlay: () => void,
+    extraAction?: React.ReactNode,
+    dragConfig?: {
+      listKey: 'liked' | 'playlist';
+      index: number;
+      onCommit: (from: number, to: number) => void;
+    }
+  ) => {
     const isCurrent = playerState.currentTrack?.id === track.id;
     const liked = isTrackLiked(library.likedTracks, track);
+    const isDraggingThis =
+      dragState?.listKey === dragConfig?.listKey && dragState?.fromIndex === dragConfig?.index;
+    const isDropBefore =
+      dragState &&
+      dragConfig &&
+      dragState.listKey === dragConfig.listKey &&
+      dragState.overIndex === dragConfig.index &&
+      dragState.fromIndex > dragConfig.index;
+    const isDropAfter =
+      dragState &&
+      dragConfig &&
+      dragState.listKey === dragConfig.listKey &&
+      dragState.overIndex === dragConfig.index &&
+      dragState.fromIndex < dragConfig.index;
+
     return (
-      <div key={track.id} className={`track-row${isCurrent ? ' is-active' : ''}`}>
+      <div
+        key={track.id}
+        className={`track-row${isCurrent ? ' is-active' : ''}${isDraggingThis ? ' is-dragging-item' : ''}${isDropBefore ? ' is-drop-before' : ''}${isDropAfter ? ' is-drop-after' : ''}`}
+      >
+        {dragConfig && (
+          <button
+            type="button"
+            className="drag-handle-btn"
+            aria-label="Geser urutan lagu"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setDragState({
+                listKey: dragConfig.listKey,
+                fromIndex: dragConfig.index,
+                overIndex: dragConfig.index,
+              });
+            }}
+            onPointerMove={(e) => {
+              if (!dragState || dragState.listKey !== dragConfig.listKey) return;
+              const nextOver = getDropIndexFromY(e.clientY);
+              if (nextOver !== dragState.overIndex) {
+                setDragState((prev) => (prev ? { ...prev, overIndex: nextOver } : null));
+              }
+            }}
+            onPointerUp={() => {
+              if (dragState && dragState.listKey === dragConfig.listKey) {
+                dragConfig.onCommit(dragState.fromIndex, dragState.overIndex);
+              }
+              setDragState(null);
+            }}
+            onPointerCancel={() => setDragState(null)}
+          >
+            ⋮⋮
+          </button>
+        )}
         <button type="button" className="mobile-track-btn" onClick={onPlay}>
           {track.coverUrl ? (
             <img
@@ -664,9 +744,21 @@ export const App: React.FC = () => {
                         Putar Semua
                       </button>
                     </div>
-                    {library.likedTracks.map((track, idx) =>
-                      renderTrackRow(track, () => handlePlayCollection(library.likedTracks, idx))
-                    )}
+                    <div ref={dragListRef}>
+                      {library.likedTracks.map((track, idx) =>
+                        renderTrackRow(track, () => handlePlayCollection(library.likedTracks, idx), undefined, {
+                          listKey: 'liked',
+                          index: idx,
+                          onCommit: (from, to) => {
+                            if (from === to) return;
+                            setLibrary((prev) => ({
+                              ...prev,
+                              likedTracks: reorderItems(prev.likedTracks, from, to),
+                            }));
+                          },
+                        })
+                      )}
+                    </div>
                   </>
                 )}
               </div>
@@ -756,26 +848,39 @@ export const App: React.FC = () => {
                     </p>
                   </div>
                 ) : (
-                  selectedPlaylist.tracks.map((track, idx) =>
-                    renderTrackRow(
-                      track,
-                      () => handlePlayCollection(selectedPlaylist.tracks, idx),
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label="Hapus dari playlist"
-                        onClick={() => {
-                          setLibrary((prev) => ({
-                            ...prev,
-                            playlists: removeTrackFromPlaylist(prev.playlists, selectedPlaylist.id, track),
-                          }));
-                          showToast('Dihapus dari playlist');
-                        }}
-                      >
-                        ✕
-                      </button>
-                    )
-                  )
+                  <div ref={dragListRef}>
+                    {selectedPlaylist.tracks.map((track, idx) =>
+                      renderTrackRow(
+                        track,
+                        () => handlePlayCollection(selectedPlaylist.tracks, idx),
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label="Hapus dari playlist"
+                          onClick={() => {
+                            setLibrary((prev) => ({
+                              ...prev,
+                              playlists: removeTrackFromPlaylist(prev.playlists, selectedPlaylist.id, track),
+                            }));
+                            showToast('Dihapus dari playlist');
+                          }}
+                        >
+                          ✕
+                        </button>,
+                        {
+                          listKey: 'playlist',
+                          index: idx,
+                          onCommit: (from, to) => {
+                            if (from === to) return;
+                            setLibrary((prev) => ({
+                              ...prev,
+                              playlists: reorderPlaylistTracks(prev.playlists, selectedPlaylist.id, from, to),
+                            }));
+                          },
+                        }
+                      )
+                    )}
+                  </div>
                 )}
               </div>
             )}
