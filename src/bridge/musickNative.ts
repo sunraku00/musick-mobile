@@ -34,6 +34,13 @@ export interface MusickBridgePlugin {
     artist: string;
     durationSec?: number;
   }): Promise<NativeLyricsResponse>;
+  getCollectionDetail(options: {
+    type: 'artist' | 'album';
+    url: string;
+  }): Promise<{ title: string; subtitle: string; coverUrl: string; tracks: Track[] }>;
+  downloadTrack(options: { videoId: string }): Promise<{ videoId: string; sizeBytes: number }>;
+  deleteOfflineTrack(options: { videoId: string }): Promise<void>;
+  listOfflineIds(): Promise<{ videoIds: string[] }>;
   addListener(
     eventName: 'playbackState',
     listenerFunc: (event: NativePlaybackStateEvent) => void

@@ -3,6 +3,7 @@ package com.musick.mobile;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
 
 import androidx.media3.session.MediaController;
@@ -20,12 +21,21 @@ import org.schabi.newpipe.extractor.Image;
 import org.schabi.newpipe.extractor.InfoItem;
 import org.schabi.newpipe.extractor.NewPipe;
 import org.schabi.newpipe.extractor.ServiceList;
+import org.schabi.newpipe.extractor.channel.ChannelInfo;
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem;
+import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo;
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
 import org.schabi.newpipe.extractor.localization.Localization;
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo;
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem;
 import org.schabi.newpipe.extractor.search.SearchExtractor;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -202,29 +212,95 @@ public class MusickBridgePlugin extends Plugin {
         EXECUTOR.execute(() -> {
             try {
                 ensureInit();
-                SearchExtractor extractor = ServiceList.YouTube.getSearchExtractor(
-                        query,
-                        Collections.singletonList("music_songs"),
-                        ""
-                );
-                extractor.fetchPage();
-                List<InfoItem> items = extractor.getInitialPage().getItems();
-                JSArray tracks = new JSArray();
-                for (InfoItem item : items) {
-                    if (item instanceof StreamInfoItem) {
-                        StreamInfoItem s = (StreamInfoItem) item;
-                        if (!extractVideoId(s.getUrl()).isEmpty()) {
-                            tracks.put(mapStreamItem(s));
+                CompletableFuture<JSArray> tracksFuture = CompletableFuture.supplyAsync(() -> {
+                    JSArray arr = new JSArray();
+                    try {
+                        SearchExtractor extractor = ServiceList.YouTube.getSearchExtractor(
+                                query,
+                                Collections.singletonList("music_songs"),
+                                ""
+                        );
+                        extractor.fetchPage();
+                        for (InfoItem item : extractor.getInitialPage().getItems()) {
+                            if (item instanceof StreamInfoItem) {
+                                StreamInfoItem s = (StreamInfoItem) item;
+                                if (!extractVideoId(s.getUrl()).isEmpty()) {
+                                    arr.put(mapStreamItem(s));
+                                }
+                            }
+                            if (arr.length() >= 25) break;
                         }
-                    }
-                    if (tracks.length() >= 25) break;
-                }
+                    } catch (Throwable ignored) {}
+                    return arr;
+                }, EXECUTOR);
+
+                CompletableFuture<JSArray> artistsFuture = CompletableFuture.supplyAsync(() -> {
+                    JSArray arr = new JSArray();
+                    try {
+                        SearchExtractor extractor = ServiceList.YouTube.getSearchExtractor(
+                                query,
+                                Collections.singletonList("music_artists"),
+                                ""
+                        );
+                        extractor.fetchPage();
+                        for (InfoItem item : extractor.getInitialPage().getItems()) {
+                            if (item instanceof ChannelInfoItem) {
+                                ChannelInfoItem c = (ChannelInfoItem) item;
+                                JSObject obj = new JSObject();
+                                obj.put("id", c.getUrl() != null ? c.getUrl() : "");
+                                obj.put("source", "ytmusic");
+                                obj.put("sourceId", c.getUrl() != null ? c.getUrl() : "");
+                                obj.put("name", c.getName() != null ? c.getName() : "Artis");
+                                List<Image> thumbs = c.getThumbnails();
+                                String imgUrl = (thumbs != null && !thumbs.isEmpty()) ? thumbs.get(thumbs.size() - 1).getUrl() : "";
+                                obj.put("imageUrl", imgUrl);
+                                arr.put(obj);
+                            }
+                            if (arr.length() >= 15) break;
+                        }
+                    } catch (Throwable ignored) {}
+                    return arr;
+                }, EXECUTOR);
+
+                CompletableFuture<JSArray> albumsFuture = CompletableFuture.supplyAsync(() -> {
+                    JSArray arr = new JSArray();
+                    try {
+                        SearchExtractor extractor = ServiceList.YouTube.getSearchExtractor(
+                                query,
+                                Collections.singletonList("music_albums"),
+                                ""
+                        );
+                        extractor.fetchPage();
+                        for (InfoItem item : extractor.getInitialPage().getItems()) {
+                            if (item instanceof PlaylistInfoItem) {
+                                PlaylistInfoItem p = (PlaylistInfoItem) item;
+                                JSObject obj = new JSObject();
+                                obj.put("id", p.getUrl() != null ? p.getUrl() : "");
+                                obj.put("source", "ytmusic");
+                                obj.put("sourceId", p.getUrl() != null ? p.getUrl() : "");
+                                obj.put("title", p.getName() != null ? p.getName() : "Album");
+                                JSArray arts = new JSArray();
+                                JSObject art = new JSObject();
+                                art.put("id", "");
+                                art.put("name", p.getUploaderName() != null ? p.getUploaderName() : "");
+                                arts.put(art);
+                                obj.put("artists", arts);
+                                List<Image> thumbs = p.getThumbnails();
+                                String coverUrl = (thumbs != null && !thumbs.isEmpty()) ? thumbs.get(thumbs.size() - 1).getUrl() : "";
+                                obj.put("coverUrl", coverUrl);
+                                arr.put(obj);
+                            }
+                            if (arr.length() >= 15) break;
+                        }
+                    } catch (Throwable ignored) {}
+                    return arr;
+                }, EXECUTOR);
 
                 JSObject res = new JSObject();
                 res.put("query", query);
-                res.put("tracks", tracks);
-                res.put("artists", new JSArray());
-                res.put("albums", new JSArray());
+                res.put("tracks", tracksFuture.get());
+                res.put("artists", artistsFuture.get());
+                res.put("albums", albumsFuture.get());
                 call.resolve(res);
             } catch (Throwable e) {
                 call.reject("Gagal mencari lagu: " + e.getMessage());
@@ -300,6 +376,19 @@ public class MusickBridgePlugin extends Plugin {
         });
     }
 
+    private File getOfflineDir() {
+        File dir = new File(getContext().getFilesDir(), "offline_audio");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private File getOfflineFile(String videoId) {
+        String safeId = videoId.replaceAll("[^a-zA-Z0-9_-]", "");
+        return new File(getOfflineDir(), safeId + ".audio");
+    }
+
     @PluginMethod
     public void playNativeTrack(PluginCall call) {
         String videoId = call.getString("videoId", "").trim();
@@ -315,6 +404,25 @@ public class MusickBridgePlugin extends Plugin {
 
         EXECUTOR.execute(() -> {
             try {
+                File offlineFile = getOfflineFile(videoId);
+                if (offlineFile.exists() && offlineFile.length() > 0) {
+                    MusickPlaybackService svc = ensureServiceStarted();
+                    if (svc == null) {
+                        call.reject("Layanan pemutar audio belum siap");
+                        return;
+                    }
+                    String fileUri = Uri.fromFile(offlineFile).toString();
+                    svc.playUrl(fileUri, title, artist, coverUrl, startSec);
+
+                    JSObject res = new JSObject();
+                    res.put("url", fileUri);
+                    res.put("mimeType", "audio/mp4");
+                    res.put("bitrateKbps", 0);
+                    res.put("fromCache", true);
+                    call.resolve(res);
+                    return;
+                }
+
                 StreamInfo info = getOrFetchStreamInfo(videoId);
                 List<AudioStream> audioStreams = info.getAudioStreams();
                 if (audioStreams == null || audioStreams.isEmpty()) {
@@ -465,5 +573,170 @@ public class MusickBridgePlugin extends Plugin {
                 call.resolve(empty);
             }
         });
+    }
+
+    @PluginMethod
+    public void getCollectionDetail(PluginCall call) {
+        String type = call.getString("type", "album");
+        String url = call.getString("url", "").trim();
+        if (url.isEmpty()) {
+            call.reject("URL kosong");
+            return;
+        }
+
+        EXECUTOR.execute(() -> {
+            try {
+                ensureInit();
+                JSArray tracks = new JSArray();
+                String title = "";
+                String subtitle = "";
+                String coverUrl = "";
+
+                if ("artist".equalsIgnoreCase(type)) {
+                    ChannelInfo channel = ChannelInfo.getInfo(ServiceList.YouTube, url);
+                    title = channel.getName() != null ? channel.getName() : "Artis";
+                    subtitle = channel.getDescription() != null ? channel.getDescription() : "";
+                    List<Image> avatars = channel.getAvatars();
+                    if (avatars != null && !avatars.isEmpty()) {
+                        coverUrl = avatars.get(avatars.size() - 1).getUrl();
+                    }
+                    List<ListLinkHandler> tabs = channel.getTabs();
+                    if (tabs != null && !tabs.isEmpty()) {
+                        ChannelTabInfo tabInfo = ChannelTabInfo.getInfo(ServiceList.YouTube, tabs.get(0));
+                        for (InfoItem item : tabInfo.getRelatedItems()) {
+                            if (item instanceof StreamInfoItem) {
+                                StreamInfoItem s = (StreamInfoItem) item;
+                                if (!extractVideoId(s.getUrl()).isEmpty()) {
+                                    tracks.put(mapStreamItem(s));
+                                }
+                            }
+                            if (tracks.length() >= 30) break;
+                        }
+                    }
+                } else {
+                    PlaylistInfo playlist = PlaylistInfo.getInfo(ServiceList.YouTube, url);
+                    title = playlist.getName() != null ? playlist.getName() : "Album";
+                    subtitle = playlist.getUploaderName() != null ? playlist.getUploaderName() : "";
+                    List<Image> thumbs = playlist.getThumbnails();
+                    if (thumbs != null && !thumbs.isEmpty()) {
+                        coverUrl = thumbs.get(thumbs.size() - 1).getUrl();
+                    }
+                    for (StreamInfoItem s : playlist.getRelatedItems()) {
+                        if (!extractVideoId(s.getUrl()).isEmpty()) {
+                            tracks.put(mapStreamItem(s));
+                        }
+                        if (tracks.length() >= 40) break;
+                    }
+                }
+
+                JSObject res = new JSObject();
+                res.put("title", title);
+                res.put("subtitle", subtitle);
+                res.put("coverUrl", coverUrl);
+                res.put("tracks", tracks);
+                call.resolve(res);
+            } catch (Throwable e) {
+                call.reject("Gagal memuat detail: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void downloadTrack(PluginCall call) {
+        String videoId = call.getString("videoId", "").trim();
+        if (videoId.isEmpty()) {
+            call.reject("videoId kosong");
+            return;
+        }
+
+        EXECUTOR.execute(() -> {
+            File target = getOfflineFile(videoId);
+            if (target.exists() && target.length() > 0) {
+                JSObject res = new JSObject();
+                res.put("videoId", videoId);
+                res.put("sizeBytes", target.length());
+                call.resolve(res);
+                return;
+            }
+
+            File part = new File(getOfflineDir(), target.getName() + ".part");
+            try {
+                StreamInfo info = getOrFetchStreamInfo(videoId);
+                List<AudioStream> audioStreams = info.getAudioStreams();
+                if (audioStreams == null || audioStreams.isEmpty()) {
+                    call.reject("Stream audio tidak ditemukan");
+                    return;
+                }
+                AudioStream best = Collections.max(
+                        audioStreams,
+                        Comparator.comparingInt(AudioStream::getAverageBitrate)
+                );
+
+                Request req = new Request.Builder()
+                        .url(best.getContent())
+                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+                        .build();
+
+                try (Response response = NewPipeDownloader.getInstance().getClient().newCall(req).execute()) {
+                    ResponseBody body = response.body();
+                    if (!response.isSuccessful() || body == null) {
+                        call.reject("Gagal mengunduh audio (" + response.code() + ")");
+                        return;
+                    }
+                    try (InputStream in = body.byteStream(); FileOutputStream out = new FileOutputStream(part)) {
+                        byte[] buf = new byte[16384];
+                        int read;
+                        while ((read = in.read(buf)) != -1) {
+                            out.write(buf, 0, read);
+                        }
+                    }
+                }
+
+                if (target.exists()) {
+                    target.delete();
+                }
+                if (!part.renameTo(target)) {
+                    call.reject("Gagal menyimpan file offline");
+                    return;
+                }
+
+                JSObject res = new JSObject();
+                res.put("videoId", videoId);
+                res.put("sizeBytes", target.length());
+                call.resolve(res);
+            } catch (Throwable e) {
+                if (part.exists()) part.delete();
+                call.reject("Gagal mengunduh lagu: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void deleteOfflineTrack(PluginCall call) {
+        String videoId = call.getString("videoId", "").trim();
+        if (!videoId.isEmpty()) {
+            File target = getOfflineFile(videoId);
+            if (target.exists()) {
+                target.delete();
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void listOfflineIds(PluginCall call) {
+        JSArray ids = new JSArray();
+        File[] files = getOfflineDir().listFiles();
+        if (files != null) {
+            for (File f : files) {
+                String name = f.getName();
+                if (name.endsWith(".audio") && f.length() > 0) {
+                    ids.put(name.substring(0, name.length() - 6));
+                }
+            }
+        }
+        JSObject res = new JSObject();
+        res.put("videoIds", ids);
+        call.resolve(res);
     }
 }

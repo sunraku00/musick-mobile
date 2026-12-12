@@ -364,6 +364,22 @@ button {
   margin-bottom: 14px;
 }
 
+.segmented-bar.is-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.offline-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
 .segmented-btn {
   min-height: 38px;
   border: none;

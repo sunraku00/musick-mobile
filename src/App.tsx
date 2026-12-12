@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import logoImg from './assets/logo.png';
 import { MusickBridge } from './bridge/musickNative';
 import { PlayerStateMachine } from './shared/playerStateMachine';
-import type { LyricsResult, Track } from './shared/types';
+import type { Album, Artist, LyricsResult, Track } from './shared/types';
 import {
   addTrackToPlaylist,
   createPlaylist,
@@ -14,12 +14,14 @@ import {
   loadPlayerSnapshot,
   recordHistoryTrack,
   recordSearchQuery,
+  removeOfflineTrack,
   removeTrackFromPlaylist,
   reorderItems,
   reorderPlaylistTracks,
   saveLibrary,
   savePlayerSnapshot,
   toggleLikedTrack,
+  upsertOfflineTrack,
   type LocalLibraryData,
   type LocalPlaylist,
 } from './storage/localLibrary';
@@ -27,7 +29,8 @@ import { parseClientLrcText } from './utils/lrcParser';
 import { buildSmartMixQueue } from './utils/smartQueue';
 
 type MobileTab = 'home' | 'search' | 'library';
-type LibraryTab = 'liked' | 'playlists' | 'backup';
+type LibraryTab = 'liked' | 'playlists' | 'offline' | 'backup';
+type SearchTab = 'songs' | 'artists' | 'albums';
 type NowPlayingTab = 'player' | 'lyrics' | 'queue';
 
 function formatTime(sec: number): string {
@@ -51,6 +54,18 @@ export const App: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Track[]>([]);
+  const [searchArtists, setSearchArtists] = useState<Artist[]>([]);
+  const [searchAlbums, setSearchAlbums] = useState<Album[]>([]);
+  const [searchTab, setSearchTab] = useState<SearchTab>('songs');
+  const [collectionDetail, setCollectionDetail] = useState<{
+    type: 'artist' | 'album';
+    title: string;
+    subtitle: string;
+    coverUrl: string;
+    tracks: Track[];
+  } | null>(null);
+  const [isLoadingCollection, setIsLoadingCollection] = useState(false);
+  const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
   const [isSearching, setIsSearching] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -87,7 +102,7 @@ export const App: React.FC = () => {
     offset: number;
   } | null>(null);
   const [dragState, setDragState] = useState<{
-    listKey: 'liked' | 'playlist';
+    listKey: 'liked' | 'playlist' | 'queue';
     fromIndex: number;
     overIndex: number;
   } | null>(null);
@@ -315,6 +330,7 @@ export const App: React.FC = () => {
     if (!clean) return;
     setQuery(clean);
     setTab('search');
+    setCollectionDetail(null);
     setIsSearching(true);
     setErrorMsg(null);
     setLibrary((prev) => ({
@@ -324,10 +340,71 @@ export const App: React.FC = () => {
     try {
       const res = await MusickBridge.search({ query: clean });
       setResults([...(res.tracks || [])]);
+      setSearchArtists([...(res.artists || [])]);
+      setSearchAlbums([...(res.albums || [])]);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mencari lagu');
     } finally {
       setIsSearching(false);
+    }
+  };
+
+  const isTrackOffline = (track: Track): boolean => {
+    const vid = track.sourceId || track.id.replace('ytmusic:', '');
+    return library.offlineTracks.some((t) => (t.sourceId || t.id.replace('ytmusic:', '')) === vid);
+  };
+
+  const handleDownloadOffline = async (track: Track) => {
+    const vid = track.sourceId || track.id.replace('ytmusic:', '');
+    if (!vid) return;
+    setDownloadingIds((prev) => ({ ...prev, [vid]: true }));
+    showToast(`Mengunduh "${track.title}"...`);
+    try {
+      const res = await MusickBridge.downloadTrack({ videoId: vid });
+      setLibrary((prev) => ({
+        ...prev,
+        offlineTracks: upsertOfflineTrack(prev.offlineTracks, track, res.sizeBytes || 0),
+      }));
+      showToast('Lagu tersimpan offline');
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengunduh lagu');
+    } finally {
+      setDownloadingIds((prev) => {
+        const next = { ...prev };
+        delete next[vid];
+        return next;
+      });
+    }
+  };
+
+  const handleDeleteOffline = async (track: Track) => {
+    const vid = track.sourceId || track.id.replace('ytmusic:', '');
+    if (!vid) return;
+    await MusickBridge.deleteOfflineTrack({ videoId: vid }).catch(() => {});
+    setLibrary((prev) => ({
+      ...prev,
+      offlineTracks: removeOfflineTrack(prev.offlineTracks, vid),
+    }));
+    showToast('Dihapus dari penyimpanan offline');
+  };
+
+  const handleOpenCollection = async (type: 'artist' | 'album', url: string) => {
+    if (!url) return;
+    setIsLoadingCollection(true);
+    setErrorMsg(null);
+    try {
+      const detail = await MusickBridge.getCollectionDetail({ type, url });
+      setCollectionDetail({
+        type,
+        title: detail.title,
+        subtitle: detail.subtitle,
+        coverUrl: detail.coverUrl,
+        tracks: [...(detail.tracks || [])],
+      });
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat detail');
+    } finally {
+      setIsLoadingCollection(false);
     }
   };
 
@@ -465,13 +542,14 @@ export const App: React.FC = () => {
     onPlay: () => void,
     extraAction?: React.ReactNode,
     dragConfig?: {
-      listKey: 'liked' | 'playlist';
+      listKey: 'liked' | 'playlist' | 'queue';
       index: number;
       onCommit: (from: number, to: number) => void;
     }
   ) => {
     const isCurrent = playerState.currentTrack?.id === track.id;
     const liked = isTrackLiked(library.likedTracks, track);
+    const offline = isTrackOffline(track);
     const isDraggingThis =
       dragState?.listKey === dragConfig?.listKey && dragState?.fromIndex === dragConfig?.index;
     const isDropBefore =
@@ -627,6 +705,7 @@ export const App: React.FC = () => {
             >
               {track.artists.map((a) => a.name).join(', ')}
               {track.durationSec > 0 ? ` · ${formatTime(track.durationSec)}` : ''}
+              {offline && <span className="offline-badge">Offline</span>}
             </div>
           </div>
         </button>
@@ -644,7 +723,7 @@ export const App: React.FC = () => {
             className="icon-btn"
             onClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
-              const top = Math.min(window.innerHeight - 170, rect.bottom + 4);
+              const top = Math.min(window.innerHeight - 216, rect.bottom + 4);
               const right = Math.max(12, window.innerWidth - rect.right);
               setTrackMenu({ track, top, right });
             }}
@@ -768,14 +847,170 @@ export const App: React.FC = () => {
 
             {isSearching && (
               <div role="status" style={{ padding: '12px 4px', color: 'var(--text-secondary)', fontSize: '13px' }}>
-                Mencari lagu...
+                Mencari...
               </div>
             )}
 
-            {!isSearching && results.length === 0 && !errorMsg && (
+            {isLoadingCollection && (
+              <div role="status" style={{ padding: '12px 4px', color: 'var(--text-secondary)', fontSize: '13px' }}>
+                Memuat daftar lagu...
+              </div>
+            )}
+
+            {collectionDetail && !isLoadingCollection && (
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+                  <button type="button" className="pill-btn" onClick={() => setCollectionDetail(null)}>
+                    ← Kembali
+                  </button>
+                  {collectionDetail.tracks.length > 0 && (
+                    <button
+                      type="button"
+                      className="pill-btn is-accent"
+                      onClick={() => handlePlayCollection(collectionDetail.tracks, 0)}
+                    >
+                      Putar Semua
+                    </button>
+                  )}
+                </div>
+                <div className="card-box" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  {collectionDetail.coverUrl && (
+                    <img
+                      src={collectionDetail.coverUrl}
+                      alt={collectionDetail.title}
+                      width={64}
+                      height={64}
+                      style={{ borderRadius: collectionDetail.type === 'artist' ? '999px' : '10px', objectFit: 'cover', flexShrink: 0 }}
+                    />
+                  )}
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                      {collectionDetail.title}
+                    </div>
+                    {collectionDetail.subtitle && (
+                      <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {collectionDetail.subtitle}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                  {collectionDetail.tracks.map((track, idx) =>
+                    renderTrackRow(track, () => handlePlayCollection(collectionDetail.tracks, idx))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {!collectionDetail && !isSearching && (results.length > 0 || searchArtists.length > 0 || searchAlbums.length > 0) && (
+              <>
+                <div className="segmented-bar">
+                  {(
+                    [
+                      { id: 'songs', label: `Lagu (${results.length})` },
+                      { id: 'artists', label: `Artis (${searchArtists.length})` },
+                      { id: 'albums', label: `Album (${searchAlbums.length})` },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`segmented-btn${searchTab === item.id ? ' is-active' : ''}`}
+                      onClick={() => setSearchTab(item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+
+                {searchTab === 'songs' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    {results.map((track) => renderTrackRow(track, () => handlePlaySearchTrack(track)))}
+                  </div>
+                )}
+
+                {searchTab === 'artists' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {searchArtists.length === 0 ? (
+                      <p className="section-sub" style={{ textAlign: 'center', padding: '18px 0' }}>
+                        Artis tidak ditemukan.
+                      </p>
+                    ) : (
+                      searchArtists.map((artist) => (
+                        <button
+                          key={artist.id}
+                          type="button"
+                          className="card-box"
+                          style={{ display: 'flex', alignItems: 'center', gap: '12px', textAlign: 'left', marginBottom: 0, width: '100%' }}
+                          onClick={() => void handleOpenCollection('artist', artist.sourceId || artist.id)}
+                        >
+                          {artist.imageUrl ? (
+                            <img
+                              src={artist.imageUrl}
+                              alt={artist.name}
+                              width={50}
+                              height={50}
+                              style={{ borderRadius: '999px', objectFit: 'cover', flexShrink: 0 }}
+                            />
+                          ) : (
+                            <div style={{ width: 50, height: 50, borderRadius: '999px', background: 'var(--bg-elevated)', flexShrink: 0 }} />
+                          )}
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)' }}>{artist.name}</div>
+                            <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Artis</div>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {searchTab === 'albums' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {searchAlbums.length === 0 ? (
+                      <p className="section-sub" style={{ textAlign: 'center', padding: '18px 0' }}>
+                        Album tidak ditemukan.
+                      </p>
+                    ) : (
+                      searchAlbums.map((album) => (
+                        <button
+                          key={album.id}
+                          type="button"
+                          className="card-box"
+                          style={{ display: 'flex', alignItems: 'center', gap: '12px', textAlign: 'left', marginBottom: 0, width: '100%' }}
+                          onClick={() => void handleOpenCollection('album', album.sourceId || album.id)}
+                        >
+                          {album.coverUrl ? (
+                            <img
+                              src={album.coverUrl}
+                              alt={album.title}
+                              width={50}
+                              height={50}
+                              style={{ borderRadius: '8px', objectFit: 'cover', flexShrink: 0 }}
+                            />
+                          ) : (
+                            <div style={{ width: 50, height: 50, borderRadius: '8px', background: 'var(--bg-elevated)', flexShrink: 0 }} />
+                          )}
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {album.title}
+                            </div>
+                            <div style={{ fontSize: '12px', color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {album.artists.map((a) => a.name).join(', ') || 'Album'}
+                            </div>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            {!collectionDetail && !isSearching && results.length === 0 && searchArtists.length === 0 && searchAlbums.length === 0 && !errorMsg && (
               <div>
                 <p className="section-sub" style={{ textAlign: 'center', padding: '18px 8px 14px' }}>
-                  Ketik judul lagu atau nama artis lalu tekan Cari.
+                  Ketik judul lagu, nama artis, atau album lalu tekan Cari.
                 </p>
                 {library.recentQueries.length > 0 && (
                   <div className="chip-row" style={{ justifyContent: 'center' }}>
@@ -788,20 +1023,17 @@ export const App: React.FC = () => {
                 )}
               </div>
             )}
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-              {results.map((track) => renderTrackRow(track, () => handlePlaySearchTrack(track)))}
-            </div>
           </div>
         )}
 
         {tab === 'library' && (
           <div>
-            <div className="segmented-bar">
+            <div className="segmented-bar is-4">
               {(
                 [
                   { id: 'liked', label: `Disukai (${library.likedTracks.length})` },
                   { id: 'playlists', label: `Playlist (${library.playlists.length})` },
+                  { id: 'offline', label: `Offline (${library.offlineTracks.length})` },
                   { id: 'backup', label: 'Cadangan' },
                 ] as const
               ).map((item) => (
@@ -818,6 +1050,47 @@ export const App: React.FC = () => {
                 </button>
               ))}
             </div>
+
+            {libTab === 'offline' && (
+              <div>
+                {library.offlineTracks.length === 0 ? (
+                  <div className="card-box">
+                    <p className="section-sub">
+                      Belum ada lagu yang disimpan offline. Ketuk tombol <strong>⋮ → Simpan Offline</strong> pada lagu mana saja untuk memutarnya tanpa internet.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+                      <button
+                        type="button"
+                        className="pill-btn is-accent"
+                        onClick={() => handlePlayCollection(library.offlineTracks, 0)}
+                      >
+                        Putar Semua
+                      </button>
+                      <span className="section-sub tabular-nums">
+                        {(library.offlineTracks.reduce((acc, t) => acc + (t.sizeBytes || 0), 0) / (1024 * 1024)).toFixed(1)} MB
+                      </span>
+                    </div>
+                    {library.offlineTracks.map((track, idx) =>
+                      renderTrackRow(
+                        track,
+                        () => handlePlayCollection(library.offlineTracks, idx),
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label="Hapus file offline"
+                          onClick={() => void handleDeleteOffline(track)}
+                        >
+                          ✕
+                        </button>
+                      )
+                    )}
+                  </>
+                )}
+              </div>
+            )}
 
             {libTab === 'liked' && (
               <div>
@@ -1385,22 +1658,33 @@ export const App: React.FC = () => {
                 {playerState.queue.length === 0 ? (
                   <p className="section-sub">Antrean kosong.</p>
                 ) : (
-                  playerState.queue.map((track, idx) =>
-                    renderTrackRow(
-                      track,
-                      () => machine.playIndex(idx),
-                      idx !== playerState.currentIndex ? (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          aria-label="Hapus dari antrean"
-                          onClick={() => machine.removeFromQueue(idx)}
-                        >
-                          ✕
-                        </button>
-                      ) : undefined
-                    )
-                  )
+                  <div ref={dragListRef}>
+                    {playerState.queue.map((track, idx) =>
+                      renderTrackRow(
+                        track,
+                        () => machine.playIndex(idx),
+                        idx !== playerState.currentIndex ? (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label="Hapus dari antrean"
+                            onClick={() => machine.removeFromQueue(idx)}
+                          >
+                            ✕
+                          </button>
+                        ) : undefined,
+                        {
+                          listKey: 'queue',
+                          index: idx,
+                          onCommit: (from, to) => {
+                            if (from !== to) {
+                              machine.reorderQueue(from, to);
+                            }
+                          },
+                        }
+                      )
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -1462,6 +1746,33 @@ export const App: React.FC = () => {
                 <path d="M12 5v14M5 12h14" />
               </svg>
               <span>Tambah ke Playlist</span>
+            </button>
+            <button
+              type="button"
+              className="track-menu-item"
+              role="menuitem"
+              onClick={() => {
+                const t = trackMenu.track;
+                setTrackMenu(null);
+                if (isTrackOffline(t)) {
+                  void handleDeleteOffline(t);
+                } else {
+                  void handleDownloadOffline(t);
+                }
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span>
+                {downloadingIds[trackMenu.track.sourceId || trackMenu.track.id.replace('ytmusic:', '')]
+                  ? 'Mengunduh...'
+                  : isTrackOffline(trackMenu.track)
+                    ? 'Hapus dari Offline'
+                    : 'Simpan Offline'}
+              </span>
             </button>
           </div>
         </>

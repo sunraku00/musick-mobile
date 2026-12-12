@@ -17,6 +17,7 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -68,9 +69,10 @@ public class MusickPlaybackService extends MediaSessionService {
         super.onCreate();
         instance = this;
 
-        OkHttpDataSource.Factory dataSourceFactory =
+        OkHttpDataSource.Factory okHttpFactory =
                 new OkHttpDataSource.Factory(NewPipeDownloader.getInstance().getClient())
                         .setUserAgent(DEFAULT_UA);
+        DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(this, okHttpFactory);
 
         AudioAttributes audioAttributes = new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)

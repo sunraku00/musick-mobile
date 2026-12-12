@@ -46,9 +46,15 @@ export interface LocalPlaylist {
   updatedAt: string;
 }
 
+export interface OfflineTrackItem extends Track {
+  sizeBytes: number;
+  downloadedAt: string;
+}
+
 export interface LocalLibraryData {
   likedTracks: Track[];
   playlists: LocalPlaylist[];
+  offlineTracks: OfflineTrackItem[];
   historyTracks: Track[];
   recentQueries: string[];
   theme: 'dark' | 'light';
@@ -57,6 +63,7 @@ export interface LocalLibraryData {
 const DEFAULT_LIBRARY: LocalLibraryData = {
   likedTracks: [],
   playlists: [],
+  offlineTracks: [],
   historyTracks: [],
   recentQueries: [],
   theme: 'dark',
@@ -74,6 +81,7 @@ export function loadLibrary(): LocalLibraryData {
     return {
       likedTracks: Array.isArray(parsed.likedTracks) ? parsed.likedTracks : [],
       playlists: Array.isArray(parsed.playlists) ? parsed.playlists : [],
+      offlineTracks: Array.isArray(parsed.offlineTracks) ? parsed.offlineTracks : [],
       historyTracks: Array.isArray(parsed.historyTracks) ? parsed.historyTracks : [],
       recentQueries: Array.isArray(parsed.recentQueries) ? parsed.recentQueries : [],
       theme: parsed.theme === 'light' ? 'light' : 'dark',
@@ -203,6 +211,29 @@ export function reorderPlaylistTracks(
       updatedAt: now,
     };
   });
+}
+
+export function upsertOfflineTrack(
+  offlineTracks: readonly OfflineTrackItem[],
+  track: Track,
+  sizeBytes: number
+): OfflineTrackItem[] {
+  const key = trackKey(track);
+  const filtered = offlineTracks.filter((t) => trackKey(t) !== key);
+  const next: OfflineTrackItem = {
+    ...track,
+    sizeBytes,
+    downloadedAt: new Date().toISOString(),
+  };
+  return [next, ...filtered];
+}
+
+export function removeOfflineTrack(
+  offlineTracks: readonly OfflineTrackItem[],
+  videoIdOrTrackId: string
+): OfflineTrackItem[] {
+  const clean = videoIdOrTrackId.replace(/^ytmusic:/, '');
+  return offlineTracks.filter((t) => trackKey(t) !== clean && t.id !== videoIdOrTrackId);
 }
 
 function normalizeImportedTrack(raw: unknown): Track | null {
