@@ -1,0 +1,1237 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import logoImg from './assets/logo.png';
+import { MusickBridge } from './bridge/musickNative';
+import { PlayerStateMachine } from './shared/playerStateMachine';
+import type { LyricsResult, Track } from './shared/types';
+import {
+  addTrackToPlaylist,
+  createPlaylist,
+  deletePlaylist,
+  exportLibraryBackupJson,
+  importLibraryBackupJson,
+  isTrackLiked,
+  loadLibrary,
+  loadPlayerSnapshot,
+  recordHistoryTrack,
+  recordSearchQuery,
+  removeTrackFromPlaylist,
+  saveLibrary,
+  savePlayerSnapshot,
+  toggleLikedTrack,
+  type LocalLibraryData,
+  type LocalPlaylist,
+} from './storage/localLibrary';
+import { parseClientLrcText } from './utils/lrcParser';
+import { buildSmartMixQueue } from './utils/smartQueue';
+
+type MobileTab = 'home' | 'search' | 'library';
+type LibraryTab = 'liked' | 'playlists' | 'backup';
+type NowPlayingTab = 'player' | 'lyrics' | 'queue';
+
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+  const total = Math.floor(sec);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+export const App: React.FC = () => {
+  const machine = useMemo(() => new PlayerStateMachine(), []);
+  const [library, setLibrary] = useState<LocalLibraryData>(() => loadLibrary());
+  const libraryRef = useRef(library);
+  libraryRef.current = library;
+
+  const [playerState, setPlayerState] = useState(() => machine.getState());
+  const [tab, setTab] = useState<MobileTab>('search');
+  const [libTab, setLibTab] = useState<LibraryTab>('liked');
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
+
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<Track[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [npTab, setNpTab] = useState<NowPlayingTab>('player');
+  const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
+  const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
+
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
+  const [importText, setImportText] = useState('');
+  const [toast, setToast] = useState<string | null>(null);
+  const activeLyricRef = useRef<HTMLButtonElement | null>(null);
+  const needsNativeLoadRef = useRef(false);
+  const isRestoringRef = useRef(false);
+  const lastSnapshotSaveRef = useRef(0);
+  const lastTrackIdRef = useRef<string | null>(null);
+  const miniTouchStartY = useRef<number | null>(null);
+  const miniTouchStartTime = useRef<number>(0);
+  const npTouchStartY = useRef<number | null>(null);
+  const npTouchStartTime = useRef<number>(0);
+  const npDraggingRef = useRef(false);
+  const npBodyRef = useRef<HTMLDivElement | null>(null);
+  const npOverlayRef = useRef<HTMLDivElement | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+  };
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', library.theme);
+    saveLibrary(library);
+  }, [library]);
+
+  // Sinkronkan PlayerStateMachine dengan pemutar audio native Android (Media3 ExoPlayer)
+  useEffect(() => {
+    const unsubMachine = machine.subscribe((ev) => {
+      if (ev.type === 'STATE_CHANGED') {
+        setPlayerState(ev.state);
+        const hasNext = ev.state.currentIndex < ev.state.queue.length - 1 || ev.state.repeatMode === 'all';
+        const hasPrev = ev.state.queue.length > 0;
+        void MusickBridge.setNavAvailability({ hasNext, hasPrevious: hasPrev }).catch(() => {});
+
+        const currentId = ev.state.currentTrack?.id || null;
+        const now = Date.now();
+        if (currentId && (currentId !== lastTrackIdRef.current || now - lastSnapshotSaveRef.current > 2000)) {
+          lastTrackIdRef.current = currentId;
+          lastSnapshotSaveRef.current = now;
+          savePlayerSnapshot({
+            queue: ev.state.queue,
+            currentIndex: ev.state.currentIndex,
+            positionSec: ev.state.positionSec,
+            repeatMode: ev.state.repeatMode,
+            isShuffled: ev.state.isShuffled,
+          });
+        }
+
+        if (!isRestoringRef.current) {
+          if (ev.state.status === 'paused') {
+            void MusickBridge.setNativePlaying({ playing: false }).catch(() => {});
+          } else if (ev.state.status === 'playing') {
+            if (needsNativeLoadRef.current && ev.state.currentTrack) {
+              needsNativeLoadRef.current = false;
+              const track = ev.state.currentTrack;
+              const videoId = track.sourceId || track.id.replace('ytmusic:', '');
+              void MusickBridge.playNativeTrack({
+                videoId,
+                title: track.title,
+                artist: track.artists.map((a) => a.name).join(', '),
+                coverUrl: track.coverUrl || '',
+                startPositionSec: ev.state.positionSec || 0,
+              }).catch((err) => {
+                showToast(err?.message || 'Gagal memutar lagu');
+              });
+            } else {
+              void MusickBridge.setNativePlaying({ playing: true }).catch(() => {});
+            }
+          }
+        }
+      } else if (ev.type === 'NEED_RESOLVE') {
+        needsNativeLoadRef.current = false;
+        const track = ev.track;
+        const videoId = track.sourceId || track.id.replace('ytmusic:', '');
+        const artistName = track.artists.map((a) => a.name).join(', ');
+
+        setLibrary((prev) => ({
+          ...prev,
+          historyTracks: recordHistoryTrack(prev.historyTracks, track),
+        }));
+
+        void MusickBridge.playNativeTrack({
+          videoId,
+          title: track.title,
+          artist: artistName,
+          coverUrl: track.coverUrl || '',
+          startPositionSec: ev.startPositionSec || 0,
+        })
+          .then(() => {
+            machine.onStreamResolved(ev.playRequestId);
+          })
+          .catch((err) => {
+            const msg = err?.message || 'Gagal memutar lagu';
+            machine.handleStreamError('NETWORK', msg);
+            showToast(msg);
+          });
+      }
+    });
+
+    const p1 = MusickBridge.addListener('playbackState', (ev) => {
+      const current = machine.getState();
+      if (!current.currentTrack) return;
+      if (ev.status === 'error' && ev.error) {
+        machine.handleStreamError('NETWORK', ev.error);
+        return;
+      }
+      if (ev.status === 'playing') {
+        if (current.status === 'loading') {
+          machine.onStreamResolved(current.playRequestId);
+        } else if (current.status === 'paused') {
+          machine.play();
+        }
+      } else if (ev.status === 'paused' && current.status === 'playing') {
+        machine.pause();
+      }
+      if (ev.durationSec > 0 || ev.positionSec >= 0) {
+        machine.onTimeUpdate(ev.positionSec, ev.durationSec || current.currentTrack.durationSec);
+      }
+    });
+
+    const p2 = MusickBridge.addListener('playbackEnded', () => {
+      machine.handleTrackEnded();
+    });
+
+    const p3 = MusickBridge.addListener('mediaAction', (ev) => {
+      if (ev.action === 'next') {
+        machine.next();
+      } else if (ev.action === 'previous') {
+        machine.previous();
+      }
+    });
+
+    const snapshot = loadPlayerSnapshot();
+    if (snapshot) {
+      isRestoringRef.current = true;
+      machine.restoreState(snapshot);
+      isRestoringRef.current = false;
+      void MusickBridge.getPlaybackState()
+        .then((nativeState) => {
+          if (nativeState.status === 'playing' || nativeState.status === 'loading') {
+            needsNativeLoadRef.current = false;
+            isRestoringRef.current = true;
+            machine.play();
+            isRestoringRef.current = false;
+            if (nativeState.durationSec > 0 || nativeState.positionSec >= 0) {
+              machine.onTimeUpdate(nativeState.positionSec, nativeState.durationSec);
+            }
+          } else if (nativeState.status === 'paused') {
+            needsNativeLoadRef.current = false;
+            if (nativeState.durationSec > 0 || nativeState.positionSec >= 0) {
+              machine.onTimeUpdate(nativeState.positionSec, nativeState.durationSec);
+            }
+          } else {
+            needsNativeLoadRef.current = true;
+          }
+        })
+        .catch(() => {
+          needsNativeLoadRef.current = true;
+        });
+    }
+
+    return () => {
+      unsubMachine();
+      void p1.then((h) => h.remove());
+      void p2.then((h) => h.remove());
+      void p3.then((h) => h.remove());
+    };
+  }, [machine]);
+
+  // Ambil lirik otomatis setiap kali lagu berganti
+  const currentTrackId = playerState.currentTrack?.id;
+  useEffect(() => {
+    const track = playerState.currentTrack;
+    if (!track) {
+      setLyrics(null);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingLyrics(true);
+    setLyrics(null);
+
+    const artist = track.artists[0]?.name || '';
+    void MusickBridge.fetchLyrics({
+      title: track.title,
+      artist,
+      durationSec: track.durationSec || 0,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.found && (res.syncedLyrics || res.plainLyrics)) {
+          const parsed = parseClientLrcText(
+            res.syncedLyrics || res.plainLyrics || '',
+            res.syncedLyrics ? 'LrcLib (Tersinkron)' : 'LrcLib (Teks)'
+          );
+          setLyrics(parsed);
+        } else {
+          setLyrics({ available: false, hasTimestamps: false, lines: [], text: '', source: null });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLyrics({ available: false, hasTimestamps: false, lines: [], text: '', source: null });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingLyrics(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrackId]);
+
+  const activeLyricIndex = useMemo(() => {
+    if (!lyrics?.hasTimestamps || lyrics.lines.length === 0) return -1;
+    const posMs = playerState.positionSec * 1000;
+    for (let i = lyrics.lines.length - 1; i >= 0; i--) {
+      if (posMs >= lyrics.lines[i].startMs) return i;
+    }
+    return -1;
+  }, [lyrics, playerState.positionSec]);
+
+  useEffect(() => {
+    if (nowPlayingOpen && npTab === 'lyrics' && activeLyricRef.current) {
+      activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [activeLyricIndex, nowPlayingOpen, npTab]);
+
+  const runSearch = async (searchQuery: string) => {
+    const clean = searchQuery.trim();
+    if (!clean) return;
+    setQuery(clean);
+    setTab('search');
+    setIsSearching(true);
+    setErrorMsg(null);
+    setLibrary((prev) => ({
+      ...prev,
+      recentQueries: recordSearchQuery(prev.recentQueries, clean),
+    }));
+    try {
+      const res = await MusickBridge.search({ query: clean });
+      setResults([...(res.tracks || [])]);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mencari lagu');
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runSearch(query);
+  };
+
+  const handlePlaySearchTrack = (track: Track) => {
+    machine.setQueue([track], 0, 'user_click');
+    const videoId = track.sourceId || track.id.replace('ytmusic:', '');
+    void MusickBridge.getRelatedTracks({ videoId })
+      .then((res) => {
+        const upcoming = buildSmartMixQueue({
+          clickedTrack: track,
+          historyTracks: libraryRef.current.historyTracks,
+          likedTracks: libraryRef.current.likedTracks,
+          relatedTracks: res?.tracks || [],
+        });
+        if (upcoming.length > 0) {
+          machine.replaceUpcomingQueue(track.id, upcoming);
+        }
+      })
+      .catch(() => {});
+  };
+
+  const handlePlayCollection = (tracks: readonly Track[], startIndex = 0) => {
+    if (tracks.length === 0) return;
+    machine.setQueue(tracks, startIndex, 'user_click');
+  };
+
+  const handleSeek = (sec: number) => {
+    machine.seek(sec);
+    void MusickBridge.seekNative({ positionSec: sec }).catch(() => {});
+  };
+
+  const handleToggleLike = (track: Track) => {
+    const currentlyLiked = isTrackLiked(library.likedTracks, track);
+    setLibrary((prev) => ({
+      ...prev,
+      likedTracks: toggleLikedTrack(prev.likedTracks, track),
+    }));
+    showToast(currentlyLiked ? 'Dihapus dari Lagu Disukai' : 'Ditambahkan ke Lagu Disukai');
+  };
+
+  const handleCreatePlaylist = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPlaylistName.trim()) return;
+    setLibrary((prev) => ({
+      ...prev,
+      playlists: createPlaylist(prev.playlists, newPlaylistName),
+    }));
+    setNewPlaylistName('');
+    showToast('Playlist dibuat');
+  };
+
+  const handleExportBackup = async () => {
+    const json = exportLibraryBackupJson(library);
+    try {
+      await navigator.clipboard.writeText(json);
+      showToast('JSON cadangan disalin ke clipboard');
+    } catch {
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `musick-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('File cadangan JSON diunduh');
+    }
+  };
+
+  const handleImportJsonText = (raw: string) => {
+    if (!raw.trim()) return;
+    try {
+      const result = importLibraryBackupJson(library, raw);
+      setLibrary(result.data);
+      setImportText('');
+      showToast(`Impor berhasil: ${result.importedLikes} lagu disukai, ${result.importedPlaylists} playlist`);
+    } catch {
+      showToast('Format JSON cadangan tidak valid');
+    }
+  };
+
+  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      handleImportJsonText(String(reader.result || ''));
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const selectedPlaylist: LocalPlaylist | undefined = library.playlists.find(
+    (p) => p.id === selectedPlaylistId
+  );
+
+  const renderTrackRow = (track: Track, onPlay: () => void, extraAction?: React.ReactNode) => {
+    const isCurrent = playerState.currentTrack?.id === track.id;
+    const liked = isTrackLiked(library.likedTracks, track);
+    return (
+      <div key={track.id} className={`track-row${isCurrent ? ' is-active' : ''}`}>
+        <button type="button" className="mobile-track-btn" onClick={onPlay}>
+          {track.coverUrl ? (
+            <img
+              src={track.coverUrl}
+              alt=""
+              width={46}
+              height={46}
+              style={{ borderRadius: '8px', objectFit: 'cover', flexShrink: 0 }}
+            />
+          ) : (
+            <div
+              style={{
+                width: 46,
+                height: 46,
+                borderRadius: '8px',
+                background: 'var(--bg-elevated)',
+                flexShrink: 0,
+              }}
+            />
+          )}
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div
+              style={{
+                fontSize: '14px',
+                fontWeight: 600,
+                color: isCurrent ? 'var(--accent-text)' : 'var(--text-primary)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {track.title}
+            </div>
+            <div
+              style={{
+                fontSize: '12px',
+                color: 'var(--text-secondary)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {track.artists.map((a) => a.name).join(', ')}
+              {track.durationSec > 0 ? ` · ${formatTime(track.durationSec)}` : ''}
+            </div>
+          </div>
+        </button>
+        <button
+          type="button"
+          className={`icon-btn${liked ? ' is-liked' : ''}`}
+          onClick={() => handleToggleLike(track)}
+          aria-label={liked ? 'Hapus dari Lagu Disukai' : 'Sukai lagu'}
+        >
+          {liked ? '♥' : '♡'}
+        </button>
+        {extraAction ?? (
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setPlaylistPickerTrack(track)}
+            aria-label="Tambah ke playlist"
+          >
+            ＋
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const currentTrack = playerState.currentTrack;
+  const currentDuration = playerState.durationSec || currentTrack?.durationSec || 0;
+  const progressPct = currentDuration > 0 ? Math.min(100, (playerState.positionSec / currentDuration) * 100) : 0;
+
+  return (
+    <div className="mobile-shell">
+      <header className="mobile-header">
+        <div className="mobile-brand">
+          <img src={logoImg} alt="Musick" />
+          <span>Musick Mobile</span>
+        </div>
+        <button
+          type="button"
+          className="pill-btn"
+          onClick={() => setLibrary((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }))}
+        >
+          {library.theme === 'dark' ? 'Terang' : 'Gelap'}
+        </button>
+      </header>
+
+      <main className="mobile-main">
+        {tab === 'home' && (
+          <div>
+            <div className="card-box">
+              <h2 className="section-heading">Selamat Datang di Musick</h2>
+              <p className="section-sub" style={{ marginBottom: '12px' }}>
+                Pemutar audio latar belakang aktif dengan kontrol layar kunci, lirik sinkron, dan koleksi lokal.
+              </p>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button type="button" className="pill-btn is-accent" onClick={() => setTab('search')}>
+                  Cari Lagu
+                </button>
+                {library.likedTracks.length > 0 && (
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    onClick={() => handlePlayCollection(library.likedTracks, 0)}
+                  >
+                    Putar Lagu Disukai ({library.likedTracks.length})
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {library.recentQueries.length > 0 && (
+              <div style={{ marginBottom: '16px' }}>
+                <h3 className="section-heading" style={{ fontSize: '15px' }}>Pencarian Terakhir</h3>
+                <div className="chip-row">
+                  {library.recentQueries.map((q) => (
+                    <button key={q} type="button" className="chip-btn" onClick={() => void runSearch(q)}>
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <h3 className="section-heading" style={{ fontSize: '15px' }}>Baru Diputar</h3>
+              {library.historyTracks.length === 0 ? (
+                <div className="card-box">
+                  <p className="section-sub">
+                    Belum ada riwayat putar. Buka tab <strong>Cari</strong> untuk memutar lagu pertamamu.
+                  </p>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                  {library.historyTracks.slice(0, 15).map((track) =>
+                    renderTrackRow(track, () => handlePlaySearchTrack(track))
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'search' && (
+          <div>
+            <form onSubmit={handleSearch} className="mobile-search-form">
+              <input
+                type="search"
+                className="mobile-search-input"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Mau putar apa hari ini?"
+                aria-label="Cari lagu"
+              />
+              <button type="submit" className="pill-btn is-accent" style={{ minHeight: '46px' }}>
+                Cari
+              </button>
+            </form>
+
+            {errorMsg && (
+              <div
+                role="alert"
+                style={{
+                  padding: '12px',
+                  borderRadius: '10px',
+                  background: 'var(--danger-bg)',
+                  color: 'var(--danger)',
+                  fontSize: '13px',
+                  marginBottom: '12px',
+                }}
+              >
+                {errorMsg}
+              </div>
+            )}
+
+            {isSearching && (
+              <div role="status" style={{ padding: '12px 4px', color: 'var(--text-secondary)', fontSize: '13px' }}>
+                Mencari lagu...
+              </div>
+            )}
+
+            {!isSearching && results.length === 0 && !errorMsg && (
+              <div>
+                <p className="section-sub" style={{ textAlign: 'center', padding: '18px 8px 14px' }}>
+                  Ketik judul lagu atau nama artis lalu tekan Cari.
+                </p>
+                {library.recentQueries.length > 0 && (
+                  <div className="chip-row" style={{ justifyContent: 'center' }}>
+                    {library.recentQueries.slice(0, 6).map((q) => (
+                      <button key={q} type="button" className="chip-btn" onClick={() => void runSearch(q)}>
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              {results.map((track) => renderTrackRow(track, () => handlePlaySearchTrack(track)))}
+            </div>
+          </div>
+        )}
+
+        {tab === 'library' && (
+          <div>
+            <div className="segmented-bar">
+              {(
+                [
+                  { id: 'liked', label: `Disukai (${library.likedTracks.length})` },
+                  { id: 'playlists', label: `Playlist (${library.playlists.length})` },
+                  { id: 'backup', label: 'Cadangan' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`segmented-btn${libTab === item.id ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setLibTab(item.id);
+                    setSelectedPlaylistId(null);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            {libTab === 'liked' && (
+              <div>
+                {library.likedTracks.length === 0 ? (
+                  <div className="card-box">
+                    <p className="section-sub">
+                      Belum ada lagu yang disukai. Ketuk ikon <strong>♡</strong> pada lagu mana saja untuk menyimpannya di sini.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
+                      <button
+                        type="button"
+                        className="pill-btn is-accent"
+                        onClick={() => handlePlayCollection(library.likedTracks, 0)}
+                      >
+                        Putar Semua
+                      </button>
+                    </div>
+                    {library.likedTracks.map((track, idx) =>
+                      renderTrackRow(track, () => handlePlayCollection(library.likedTracks, idx))
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {libTab === 'playlists' && !selectedPlaylist && (
+              <div>
+                <form onSubmit={handleCreatePlaylist} className="mobile-search-form">
+                  <input
+                    type="text"
+                    className="mobile-search-input"
+                    value={newPlaylistName}
+                    onChange={(e) => setNewPlaylistName(e.target.value)}
+                    placeholder="Nama playlist baru..."
+                    aria-label="Nama playlist baru"
+                  />
+                  <button type="submit" className="pill-btn is-accent" style={{ minHeight: '46px' }}>
+                    Buat
+                  </button>
+                </form>
+
+                {library.playlists.length === 0 ? (
+                  <div className="card-box">
+                    <p className="section-sub">Belum ada playlist lokal. Buat playlist baru di atas.</p>
+                  </div>
+                ) : (
+                  library.playlists.map((pl) => (
+                    <div key={pl.id} className="card-box" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPlaylistId(pl.id)}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          textAlign: 'left',
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <div style={{ fontSize: '15px', fontWeight: 700 }}>{pl.name}</div>
+                        <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
+                          {pl.tracks.length} lagu
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="Hapus playlist"
+                        onClick={() => {
+                          setLibrary((prev) => ({
+                            ...prev,
+                            playlists: deletePlaylist(prev.playlists, pl.id),
+                          }));
+                          showToast('Playlist dihapus');
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {libTab === 'playlists' && selectedPlaylist && (
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+                  <button type="button" className="pill-btn" onClick={() => setSelectedPlaylistId(null)}>
+                    ← Kembali
+                  </button>
+                  {selectedPlaylist.tracks.length > 0 && (
+                    <button
+                      type="button"
+                      className="pill-btn is-accent"
+                      onClick={() => handlePlayCollection(selectedPlaylist.tracks, 0)}
+                    >
+                      Putar Semua
+                    </button>
+                  )}
+                </div>
+                <h2 className="section-heading">{selectedPlaylist.name}</h2>
+                {selectedPlaylist.tracks.length === 0 ? (
+                  <div className="card-box">
+                    <p className="section-sub">
+                      Playlist ini masih kosong. Ketuk tombol <strong>＋</strong> di hasil pencarian untuk menambahkan lagu.
+                    </p>
+                  </div>
+                ) : (
+                  selectedPlaylist.tracks.map((track, idx) =>
+                    renderTrackRow(
+                      track,
+                      () => handlePlayCollection(selectedPlaylist.tracks, idx),
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="Hapus dari playlist"
+                        onClick={() => {
+                          setLibrary((prev) => ({
+                            ...prev,
+                            playlists: removeTrackFromPlaylist(prev.playlists, selectedPlaylist.id, track),
+                          }));
+                          showToast('Dihapus dari playlist');
+                        }}
+                      >
+                        ✕
+                      </button>
+                    )
+                  )
+                )}
+              </div>
+            )}
+
+            {libTab === 'backup' && (
+              <div>
+                <div className="card-box">
+                  <h3 className="section-heading" style={{ fontSize: '15px' }}>Ekspor Cadangan JSON</h3>
+                  <p className="section-sub" style={{ marginBottom: '12px' }}>
+                    Simpan Lagu Disukai, Playlist, dan Riwayat ke format JSON (kompatibel dengan versi desktop).
+                  </p>
+                  <button type="button" className="pill-btn is-accent" onClick={() => void handleExportBackup()}>
+                    Salin / Ekspor JSON
+                  </button>
+                </div>
+
+                <div className="card-box">
+                  <h3 className="section-heading" style={{ fontSize: '15px' }}>Impor Cadangan JSON</h3>
+                  <p className="section-sub" style={{ marginBottom: '10px' }}>
+                    Pilih file <code>.json</code> dari versi desktop atau tempel isi JSON di bawah ini.
+                  </p>
+                  <label className="pill-btn" style={{ marginBottom: '10px' }}>
+                    Pilih File JSON
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={handleImportFile}
+                      style={{ display: 'none' }}
+                    />
+                  </label>
+                  <textarea
+                    value={importText}
+                    onChange={(e) => setImportText(e.target.value)}
+                    placeholder="Atau tempel teks JSON cadangan di sini..."
+                    rows={4}
+                    style={{
+                      width: '100%',
+                      padding: '10px',
+                      borderRadius: '10px',
+                      border: '1px solid var(--border-strong)',
+                      background: 'var(--bg-elevated)',
+                      color: 'var(--text-primary)',
+                      fontFamily: 'inherit',
+                      fontSize: '13px',
+                      marginBottom: '10px',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="pill-btn is-accent"
+                    onClick={() => handleImportJsonText(importText)}
+                  >
+                    Impor Teks JSON
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {currentTrack && (
+        <div
+          className="mobile-mini-player"
+          onTouchStart={(e) => {
+            miniTouchStartY.current = e.touches[0]?.clientY ?? null;
+            miniTouchStartTime.current = Date.now();
+          }}
+          onTouchMove={(e) => {
+            if (miniTouchStartY.current === null || !npOverlayRef.current) return;
+            const currentY = e.touches[0]?.clientY ?? miniTouchStartY.current;
+            const deltaY = currentY - miniTouchStartY.current;
+            if (deltaY < -8) {
+              const h = window.innerHeight || 720;
+              const offset = Math.max(0, h + deltaY);
+              npOverlayRef.current.classList.add('is-dragging');
+              npOverlayRef.current.style.transform = `translate3d(0, ${offset}px, 0)`;
+            }
+          }}
+          onTouchEnd={(e) => {
+            if (miniTouchStartY.current === null) return;
+            const endY = e.changedTouches[0]?.clientY ?? miniTouchStartY.current;
+            const deltaY = endY - miniTouchStartY.current;
+            const elapsed = Math.max(1, Date.now() - miniTouchStartTime.current);
+            const velocity = deltaY / elapsed;
+            miniTouchStartY.current = null;
+
+            if (npOverlayRef.current) {
+              npOverlayRef.current.classList.remove('is-dragging');
+              npOverlayRef.current.style.transform = '';
+            }
+            if (deltaY < -45 || velocity < -0.35) {
+              setNowPlayingOpen(true);
+            }
+          }}
+          onTouchCancel={() => {
+            miniTouchStartY.current = null;
+            if (npOverlayRef.current) {
+              npOverlayRef.current.classList.remove('is-dragging');
+              npOverlayRef.current.style.transform = '';
+            }
+          }}
+        >
+          <div className="mini-progress-track">
+            <div className="mini-progress-fill" style={{ width: `${progressPct}%` }} />
+          </div>
+          <button
+            type="button"
+            onClick={() => setNowPlayingOpen(true)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              minWidth: 0,
+              flex: 1,
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--text-primary)',
+              textAlign: 'left',
+            }}
+          >
+            {currentTrack.coverUrl && (
+              <img
+                src={currentTrack.coverUrl}
+                alt=""
+                width={40}
+                height={40}
+                style={{ borderRadius: '8px', objectFit: 'cover', flexShrink: 0 }}
+              />
+            )}
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontSize: '13.5px', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {currentTrack.title}
+              </div>
+              <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {playerState.status === 'loading'
+                  ? 'Memuat audio...'
+                  : currentTrack.artists.map((a) => a.name).join(', ')}
+              </div>
+            </div>
+          </button>
+          <button
+            type="button"
+            className={`icon-btn${isTrackLiked(library.likedTracks, currentTrack) ? ' is-liked' : ''}`}
+            onClick={() => handleToggleLike(currentTrack)}
+            aria-label="Sukai lagu"
+          >
+            {isTrackLiked(library.likedTracks, currentTrack) ? '♥' : '♡'}
+          </button>
+          <button
+            type="button"
+            className="mobile-play-btn"
+            onClick={() => machine.togglePlay()}
+            aria-label={playerState.status === 'playing' ? 'Jeda' : 'Putar'}
+          >
+            {playerState.status === 'loading' ? '…' : playerState.status === 'playing' ? '❚❚' : '▶'}
+          </button>
+        </div>
+      )}
+
+      <nav className="mobile-bottom-nav" aria-label="Navigasi Utama">
+        {(
+          [
+            { id: 'home', label: 'Beranda' },
+            { id: 'search', label: 'Cari' },
+            { id: 'library', label: 'Koleksi' },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`mobile-nav-tab${tab === item.id ? ' is-active' : ''}`}
+            onClick={() => setTab(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
+
+      {currentTrack && (
+        <div
+          ref={npOverlayRef}
+          className={`now-playing-overlay${nowPlayingOpen ? ' is-open' : ''}`}
+          role="dialog"
+          aria-label="Sedang Diputar"
+          aria-hidden={!nowPlayingOpen}
+          onTouchStart={(e) => {
+            if (!nowPlayingOpen) return;
+            const target = e.target as HTMLElement | null;
+            if (target && target.tagName === 'INPUT') {
+              npTouchStartY.current = null;
+              return;
+            }
+            npTouchStartY.current = e.touches[0]?.clientY ?? null;
+            npTouchStartTime.current = Date.now();
+            npDraggingRef.current = false;
+          }}
+          onTouchMove={(e) => {
+            if (!nowPlayingOpen || npTouchStartY.current === null || !npOverlayRef.current) return;
+            const currentY = e.touches[0]?.clientY ?? npTouchStartY.current;
+            const deltaY = currentY - npTouchStartY.current;
+            const atTop = !npBodyRef.current || npBodyRef.current.scrollTop <= 2;
+            if (deltaY > 6 && (npTab === 'player' || atTop)) {
+              npDraggingRef.current = true;
+              npOverlayRef.current.classList.add('is-dragging');
+              npOverlayRef.current.style.transform = `translate3d(0, ${deltaY}px, 0)`;
+            }
+          }}
+          onTouchEnd={(e) => {
+            if (!nowPlayingOpen || npTouchStartY.current === null) return;
+            const endY = e.changedTouches[0]?.clientY ?? npTouchStartY.current;
+            const deltaY = endY - npTouchStartY.current;
+            const elapsed = Math.max(1, Date.now() - npTouchStartTime.current);
+            const velocity = deltaY / elapsed;
+            const wasDragging = npDraggingRef.current;
+            npTouchStartY.current = null;
+            npDraggingRef.current = false;
+
+            if (npOverlayRef.current) {
+              npOverlayRef.current.classList.remove('is-dragging');
+              npOverlayRef.current.style.transform = '';
+            }
+            if (wasDragging && (deltaY > 95 || velocity > 0.4)) {
+              setNowPlayingOpen(false);
+            }
+          }}
+          onTouchCancel={() => {
+            npTouchStartY.current = null;
+            npDraggingRef.current = false;
+            if (npOverlayRef.current) {
+              npOverlayRef.current.classList.remove('is-dragging');
+              npOverlayRef.current.style.transform = '';
+            }
+          }}
+        >
+          <div className="np-drag-handle" aria-hidden="true" />
+          <div className="np-header">
+            <button type="button" className="icon-btn" onClick={() => setNowPlayingOpen(false)} aria-label="Tutup">
+              ⌄
+            </button>
+            <span style={{ fontSize: '12px', fontWeight: 700, letterSpacing: '0.08em', color: 'var(--text-secondary)' }}>
+              SEDANG DIPUTAR
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setPlaylistPickerTrack(currentTrack)}
+              aria-label="Tambah ke playlist"
+            >
+              ＋
+            </button>
+          </div>
+
+          <div style={{ padding: '0 20px 8px' }}>
+            <div className="segmented-bar" style={{ marginBottom: 0 }}>
+              {(
+                [
+                  { id: 'player', label: 'Pemutar' },
+                  { id: 'lyrics', label: 'Lirik' },
+                  { id: 'queue', label: `Antrean (${playerState.queue.length})` },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`segmented-btn${npTab === item.id ? ' is-active' : ''}`}
+                  onClick={() => setNpTab(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="np-body" ref={npBodyRef}>
+            {npTab === 'player' && (
+              <div style={{ display: 'flex', flexDirection: 'column', flex: 1, justifyContent: 'space-between' }}>
+                <div className="np-cover-wrap">
+                  {currentTrack.coverUrl && <img src={currentTrack.coverUrl} alt={currentTrack.title} />}
+                </div>
+
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginBottom: '12px' }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: '20px', fontWeight: 800, letterSpacing: '-0.02em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {currentTrack.title}
+                      </div>
+                      <div style={{ fontSize: '14px', color: 'var(--text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {currentTrack.artists.map((a) => a.name).join(', ')}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`icon-btn${isTrackLiked(library.likedTracks, currentTrack) ? ' is-liked' : ''}`}
+                      onClick={() => handleToggleLike(currentTrack)}
+                      aria-label="Sukai lagu"
+                    >
+                      {isTrackLiked(library.likedTracks, currentTrack) ? '♥' : '♡'}
+                    </button>
+                  </div>
+
+                  <input
+                    type="range"
+                    className="np-seek-range"
+                    min={0}
+                    max={Math.max(1, currentDuration)}
+                    value={Math.min(playerState.positionSec, Math.max(1, currentDuration))}
+                    onChange={(e) => handleSeek(Number(e.target.value))}
+                    aria-label="Posisi lagu"
+                  />
+                  <div className="tabular-nums" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                    <span>{formatTime(playerState.positionSec)}</span>
+                    <span>{formatTime(currentDuration)}</span>
+                  </div>
+
+                  <div className="np-controls">
+                    <button
+                      type="button"
+                      className={`icon-btn${playerState.isShuffled ? ' is-active' : ''}`}
+                      onClick={() => machine.toggleShuffle()}
+                      aria-label="Acak"
+                    >
+                      ⇄
+                    </button>
+                    <button type="button" className="icon-btn" onClick={() => machine.previous()} aria-label="Sebelumnya" style={{ fontSize: '22px' }}>
+                      ⏮
+                    </button>
+                    <button
+                      type="button"
+                      className="np-main-play"
+                      onClick={() => machine.togglePlay()}
+                      aria-label={playerState.status === 'playing' ? 'Jeda' : 'Putar'}
+                    >
+                      {playerState.status === 'loading' ? '…' : playerState.status === 'playing' ? '❚❚' : '▶'}
+                    </button>
+                    <button type="button" className="icon-btn" onClick={() => machine.next()} aria-label="Berikutnya" style={{ fontSize: '22px' }}>
+                      ⏭
+                    </button>
+                    <button
+                      type="button"
+                      className={`icon-btn${playerState.repeatMode !== 'off' ? ' is-active' : ''}`}
+                      onClick={() => machine.cycleRepeatMode()}
+                      aria-label="Ulangi"
+                    >
+                      {playerState.repeatMode === 'one' ? '↻1' : '↻'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {npTab === 'lyrics' && (
+              <div>
+                {isLoadingLyrics && (
+                  <p className="section-sub" style={{ textAlign: 'center', padding: '24px 0' }}>
+                    Memuat lirik...
+                  </p>
+                )}
+                {!isLoadingLyrics && !lyrics?.available && (
+                  <p className="section-sub" style={{ textAlign: 'center', padding: '24px 0' }}>
+                    Lirik tidak ditemukan untuk lagu ini.
+                  </p>
+                )}
+                {!isLoadingLyrics && lyrics?.available && lyrics.hasTimestamps && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    {lyrics.lines.map((line, idx) => {
+                      const active = idx === activeLyricIndex;
+                      return (
+                        <button
+                          key={`${line.startMs}-${idx}`}
+                          ref={active ? activeLyricRef : undefined}
+                          type="button"
+                          className={`lyric-line${active ? ' is-active' : ''}`}
+                          onClick={() => handleSeek(line.startMs / 1000)}
+                        >
+                          {line.text}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {!isLoadingLyrics && lyrics?.available && !lyrics.hasTimestamps && (
+                  <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '16px', lineHeight: 1.7, color: 'var(--text-primary)' }}>
+                    {lyrics.text}
+                  </pre>
+                )}
+              </div>
+            )}
+
+            {npTab === 'queue' && (
+              <div>
+                {playerState.queue.length === 0 ? (
+                  <p className="section-sub">Antrean kosong.</p>
+                ) : (
+                  playerState.queue.map((track, idx) =>
+                    renderTrackRow(
+                      track,
+                      () => machine.playIndex(idx),
+                      idx !== playerState.currentIndex ? (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label="Hapus dari antrean"
+                          onClick={() => machine.removeFromQueue(idx)}
+                        >
+                          ✕
+                        </button>
+                      ) : undefined
+                    )
+                  )
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {playlistPickerTrack && (
+        <div className="modal-backdrop" onClick={() => setPlaylistPickerTrack(null)}>
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <h3 className="section-heading" style={{ marginBottom: 0 }}>Tambah ke Playlist</h3>
+              <button type="button" className="icon-btn" onClick={() => setPlaylistPickerTrack(null)}>✕</button>
+            </div>
+            {library.playlists.length === 0 ? (
+              <p className="section-sub" style={{ marginBottom: '12px' }}>
+                Belum ada playlist. Buat dulu di tab <strong>Koleksi → Playlist</strong>.
+              </p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {library.playlists.map((pl) => (
+                  <button
+                    key={pl.id}
+                    type="button"
+                    className="card-box"
+                    style={{ textAlign: 'left', marginBottom: 0, width: '100%' }}
+                    onClick={() => {
+                      setLibrary((prev) => ({
+                        ...prev,
+                        playlists: addTrackToPlaylist(prev.playlists, pl.id, playlistPickerTrack),
+                      }));
+                      setPlaylistPickerTrack(null);
+                      showToast(`Ditambahkan ke ${pl.name}`);
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: '14.5px', color: 'var(--text-primary)' }}>{pl.name}</div>
+                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{pl.tracks.length} lagu</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {toast && <div className="toast-pill">{toast}</div>}
+    </div>
+  );
+};

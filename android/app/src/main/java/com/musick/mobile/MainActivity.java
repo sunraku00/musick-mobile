@@ -1,0 +1,105 @@
+package com.musick.mobile;
+
+import android.net.Uri;
+import android.os.Bundle;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+
+import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import okhttp3.MediaType;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
+public class MainActivity extends BridgeActivity {
+    private static final String DEFAULT_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(MusickBridgePlugin.class);
+        super.onCreate(savedInstanceState);
+
+        this.bridge.setWebViewClient(new BridgeWebViewClient(this.bridge) {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri url = request.getUrl();
+                if (url != null
+                        && "https".equalsIgnoreCase(url.getScheme())
+                        && "GET".equalsIgnoreCase(request.getMethod())) {
+                    String host = url.getHost() != null ? url.getHost().toLowerCase() : "";
+                    if (host.endsWith("googlevideo.com")
+                            || host.endsWith("googleusercontent.com")
+                            || host.endsWith("ytimg.com")
+                            || host.endsWith("ggpht.com")) {
+                        WebResourceResponse intercepted = fetchViaOkHttp(request);
+                        if (intercepted != null) {
+                            return intercepted;
+                        }
+                    }
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+        });
+    }
+
+    private WebResourceResponse fetchViaOkHttp(WebResourceRequest request) {
+        try {
+            Request.Builder builder = new Request.Builder()
+                    .url(request.getUrl().toString())
+                    .header("User-Agent", DEFAULT_UA);
+
+            Map<String, String> reqHeaders = request.getRequestHeaders();
+            if (reqHeaders != null) {
+                for (Map.Entry<String, String> entry : reqHeaders.entrySet()) {
+                    String key = entry.getKey();
+                    if (key != null && !key.equalsIgnoreCase("User-Agent") && !key.equalsIgnoreCase("Host")) {
+                        builder.header(key, entry.getValue());
+                    }
+                }
+            }
+
+            Response res = NewPipeDownloader.getInstance().getClient().newCall(builder.build()).execute();
+            ResponseBody body = res.body();
+            if (body == null) {
+                res.close();
+                return null;
+            }
+
+            MediaType ct = body.contentType();
+            String mimeType = (ct != null) ? (ct.type() + "/" + ct.subtype()) : "application/octet-stream";
+
+            int statusCode = res.code();
+            String reasonPhrase = res.message();
+            if (reasonPhrase == null || reasonPhrase.trim().isEmpty()) {
+                reasonPhrase = (statusCode == 206) ? "Partial Content" : "OK";
+            }
+
+            Map<String, String> resHeaders = new HashMap<>();
+            for (String name : res.headers().names()) {
+                String value = res.header(name);
+                if (value != null) {
+                    resHeaders.put(name, value);
+                }
+            }
+            resHeaders.put("Access-Control-Allow-Origin", "*");
+
+            return new WebResourceResponse(
+                    mimeType,
+                    null,
+                    statusCode,
+                    reasonPhrase,
+                    resHeaders,
+                    body.byteStream()
+            );
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+}
