@@ -103,7 +103,7 @@ export const App: React.FC = () => {
     offset: number;
   } | null>(null);
   const [dragState, setDragState] = useState<{
-    listKey: 'liked' | 'playlist' | 'queue';
+    listKey: 'liked' | 'playlist' | 'queue' | 'offline';
     fromIndex: number;
     overIndex: number;
   } | null>(null);
@@ -568,7 +568,7 @@ export const App: React.FC = () => {
     onPlay: () => void,
     extraAction?: React.ReactNode,
     dragConfig?: {
-      listKey: 'liked' | 'playlist' | 'queue';
+      listKey: 'liked' | 'playlist' | 'queue' | 'offline';
       index: number;
       onCommit: (from: number, to: number) => void;
     }
@@ -1099,20 +1099,33 @@ export const App: React.FC = () => {
                         {(library.offlineTracks.reduce((acc, t) => acc + (t.sizeBytes || 0), 0) / (1024 * 1024)).toFixed(1)} MB
                       </span>
                     </div>
-                    {library.offlineTracks.map((track, idx) =>
-                      renderTrackRow(
-                        track,
-                        () => handlePlayCollection(library.offlineTracks, idx),
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          aria-label="Hapus file offline"
-                          onClick={() => void handleDeleteOffline(track)}
-                        >
-                          ✕
-                        </button>
-                      )
-                    )}
+                    <div ref={dragListRef}>
+                      {library.offlineTracks.map((track, idx) =>
+                        renderTrackRow(
+                          track,
+                          () => handlePlayCollection(library.offlineTracks, idx),
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label="Hapus file offline"
+                            onClick={() => void handleDeleteOffline(track)}
+                          >
+                            ✕
+                          </button>,
+                          {
+                            listKey: 'offline',
+                            index: idx,
+                            onCommit: (from, to) => {
+                              if (from === to) return;
+                              setLibrary((prev) => ({
+                                ...prev,
+                                offlineTracks: reorderItems(prev.offlineTracks, from, to),
+                              }));
+                            },
+                          }
+                        )
+                      )}
+                    </div>
                   </>
                 )}
               </div>
