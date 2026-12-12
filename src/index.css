@@ -645,3 +645,25 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.download-banner {
+  margin: 0 10px 6px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+}
+
+.download-bar-track {
+  margin-top: 6px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.download-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.18s linear;
+}

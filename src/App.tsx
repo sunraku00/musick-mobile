@@ -66,6 +66,7 @@ export const App: React.FC = () => {
   } | null>(null);
   const [isLoadingCollection, setIsLoadingCollection] = useState(false);
   const [downloadingIds, setDownloadingIds] = useState<Record<string, boolean>>({});
+  const [downloadProgress, setDownloadProgress] = useState<Record<string, { title: string; percent: number; downloadedMb: string; totalMb: string }>>({});
   const [isSearching, setIsSearching] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -229,6 +230,22 @@ export const App: React.FC = () => {
       }
     });
 
+    const p4 = MusickBridge.addListener('downloadProgress', (ev) => {
+      setDownloadProgress((prev) => {
+        const existing = prev[ev.videoId];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [ev.videoId]: {
+            ...existing,
+            percent: ev.percent >= 0 ? ev.percent : existing.percent,
+            downloadedMb: (ev.downloadedBytes / (1024 * 1024)).toFixed(1),
+            totalMb: ev.totalBytes > 0 ? (ev.totalBytes / (1024 * 1024)).toFixed(1) : '',
+          },
+        };
+      });
+    });
+
     const snapshot = loadPlayerSnapshot();
     if (snapshot) {
       isRestoringRef.current = true;
@@ -263,6 +280,7 @@ export const App: React.FC = () => {
       void p1.then((h) => h.remove());
       void p2.then((h) => h.remove());
       void p3.then((h) => h.remove());
+      void p4.then((h) => h.remove());
     };
   }, [machine]);
 
@@ -358,7 +376,10 @@ export const App: React.FC = () => {
     const vid = track.sourceId || track.id.replace('ytmusic:', '');
     if (!vid) return;
     setDownloadingIds((prev) => ({ ...prev, [vid]: true }));
-    showToast(`Mengunduh "${track.title}"...`);
+    setDownloadProgress((prev) => ({
+      ...prev,
+      [vid]: { title: track.title, percent: 0, downloadedMb: '0.0', totalMb: '' },
+    }));
     try {
       const res = await MusickBridge.downloadTrack({ videoId: vid });
       setLibrary((prev) => ({
@@ -370,6 +391,11 @@ export const App: React.FC = () => {
       showToast(err instanceof Error ? err.message : 'Gagal mengunduh lagu');
     } finally {
       setDownloadingIds((prev) => {
+        const next = { ...prev };
+        delete next[vid];
+        return next;
+      });
+      setDownloadProgress((prev) => {
         const next = { ...prev };
         delete next[vid];
         return next;
@@ -1309,6 +1335,22 @@ export const App: React.FC = () => {
         )}
       </main>
 
+      {Object.entries(downloadProgress).map(([vid, info]) => (
+        <div key={vid} className="download-banner" role="status">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 600 }}>
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>
+              Mengunduh: {info.title}
+            </span>
+            <span className="tabular-nums" style={{ color: 'var(--accent-text)', flexShrink: 0 }}>
+              {info.totalMb ? `${info.downloadedMb}/${info.totalMb} MB (${info.percent}%)` : `${info.downloadedMb} MB`}
+            </span>
+          </div>
+          <div className="download-bar-track">
+            <div className="download-bar-fill" style={{ width: `${Math.max(4, info.percent)}%` }} />
+          </div>
+        </div>
+      ))}
+
       {currentTrack && (
         <div
           className="mobile-mini-player"
@@ -1767,11 +1809,14 @@ export const App: React.FC = () => {
                 <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
               <span>
-                {downloadingIds[trackMenu.track.sourceId || trackMenu.track.id.replace('ytmusic:', '')]
-                  ? 'Mengunduh...'
-                  : isTrackOffline(trackMenu.track)
-                    ? 'Hapus dari Offline'
-                    : 'Simpan Offline'}
+                {(() => {
+                  const vid = trackMenu.track.sourceId || trackMenu.track.id.replace('ytmusic:', '');
+                  if (downloadingIds[vid]) {
+                    const p = downloadProgress[vid];
+                    return p ? `Mengunduh (${p.percent}%)...` : 'Mengunduh...';
+                  }
+                  return isTrackOffline(trackMenu.track) ? 'Hapus dari Offline' : 'Simpan Offline';
+                })()}
               </span>
             </button>
           </div>

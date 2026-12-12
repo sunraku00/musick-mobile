@@ -14,6 +14,13 @@ export interface NativeLyricsResponse {
   plainLyrics?: string;
 }
 
+export interface DownloadProgressEvent {
+  videoId: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
 export interface MusickBridgePlugin {
   search(options: { query: string }): Promise<SearchResult>;
   resolveStream(options: { videoId: string }): Promise<StreamInfo>;
@@ -52,6 +59,10 @@ export interface MusickBridgePlugin {
   addListener(
     eventName: 'mediaAction',
     listenerFunc: (event: { action: 'next' | 'previous' }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'downloadProgress',
+    listenerFunc: (event: DownloadProgressEvent) => void
   ): Promise<PluginListenerHandle>;
 }
 

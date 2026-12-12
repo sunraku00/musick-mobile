@@ -683,11 +683,28 @@ public class MusickBridgePlugin extends Plugin {
                         call.reject("Gagal mengunduh audio (" + response.code() + ")");
                         return;
                     }
+                    long totalBytes = body.contentLength();
+                    long downloadedBytes = 0;
+                    long lastEmitMs = 0;
                     try (InputStream in = body.byteStream(); FileOutputStream out = new FileOutputStream(part)) {
-                        byte[] buf = new byte[16384];
+                        byte[] buf = new byte[65536];
                         int read;
                         while ((read = in.read(buf)) != -1) {
                             out.write(buf, 0, read);
+                            downloadedBytes += read;
+                            long now = System.currentTimeMillis();
+                            if (now - lastEmitMs >= 150) {
+                                lastEmitMs = now;
+                                int percent = totalBytes > 0
+                                        ? (int) Math.min(99, (downloadedBytes * 100L) / totalBytes)
+                                        : -1;
+                                JSObject prog = new JSObject();
+                                prog.put("videoId", videoId);
+                                prog.put("downloadedBytes", downloadedBytes);
+                                prog.put("totalBytes", totalBytes);
+                                prog.put("percent", percent);
+                                notifyListeners("downloadProgress", prog);
+                            }
                         }
                     }
                 }
