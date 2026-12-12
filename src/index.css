@@ -192,13 +192,40 @@ button {
   font-weight: 600;
 }
 
+.track-swipe-wrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+}
+
+.track-swipe-bg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding-left: 16px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 12.5px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
 .track-row {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 6px;
   border-radius: 12px;
-  background: transparent;
+  background: var(--bg-canvas);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.track-row.is-swiping {
+  transition: none;
 }
 
 .track-row.is-active {

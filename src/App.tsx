@@ -418,6 +418,25 @@ export const App: React.FC = () => {
     (p) => p.id === selectedPlaylistId
   );
 
+  const getFallbackCoverUrl = (track: Track): string => {
+    const vid = track.sourceId || track.id.replace('ytmusic:', '');
+    return vid ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` : '';
+  };
+
+  const getCoverUrl = (track: Track): string => {
+    return track.coverUrl || getFallbackCoverUrl(track);
+  };
+
+  const handleCoverError = (e: React.SyntheticEvent<HTMLImageElement>, track: Track) => {
+    const img = e.currentTarget;
+    if (img.dataset.fallbackApplied === '1') return;
+    const fallback = getFallbackCoverUrl(track);
+    if (fallback && img.src !== fallback) {
+      img.dataset.fallbackApplied = '1';
+      img.src = fallback;
+    }
+  };
+
   const getDropIndexFromY = (clientY: number): number => {
     const container = dragListRef.current;
     if (!container) return 0;
@@ -458,11 +477,60 @@ export const App: React.FC = () => {
       dragState.overIndex === dragConfig.index &&
       dragState.fromIndex < dragConfig.index;
 
+    let swipeStartX = 0;
+    let swipeStartY = 0;
+    let swipingRight = false;
+
     return (
-      <div
-        key={track.id}
-        className={`track-row${isCurrent ? ' is-active' : ''}${isDraggingThis ? ' is-dragging-item' : ''}${isDropBefore ? ' is-drop-before' : ''}${isDropAfter ? ' is-drop-after' : ''}`}
-      >
+      <div key={track.id} className="track-swipe-wrap">
+        <div className="track-swipe-bg" aria-hidden="true">+ Antrean</div>
+        <div
+          className={`track-row${isCurrent ? ' is-active' : ''}${isDraggingThis ? ' is-dragging-item' : ''}${isDropBefore ? ' is-drop-before' : ''}${isDropAfter ? ' is-drop-after' : ''}`}
+          onTouchStart={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('.drag-handle-btn')) return;
+            swipeStartX = e.touches[0]?.clientX ?? 0;
+            swipeStartY = e.touches[0]?.clientY ?? 0;
+            swipingRight = false;
+          }}
+          onTouchMove={(e) => {
+            if (!swipeStartX && !swipeStartY) return;
+            const curX = e.touches[0]?.clientX ?? swipeStartX;
+            const curY = e.touches[0]?.clientY ?? swipeStartY;
+            const dx = curX - swipeStartX;
+            const dy = curY - swipeStartY;
+            if (!swipingRight && dx > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+              swipingRight = true;
+            }
+            if (swipingRight) {
+              const offset = Math.max(0, Math.min(dx, 92));
+              e.currentTarget.classList.add('is-swiping');
+              e.currentTarget.style.transform = `translate3d(${offset}px, 0, 0)`;
+            }
+          }}
+          onTouchEnd={(e) => {
+            const el = e.currentTarget;
+            el.classList.remove('is-swiping');
+            el.style.transform = '';
+            if (swipingRight) {
+              const endX = e.changedTouches[0]?.clientX ?? swipeStartX;
+              if (endX - swipeStartX > 56) {
+                machine.addToQueue(track);
+                showToast('Ditambahkan ke antrean');
+              }
+            }
+            swipingRight = false;
+            swipeStartX = 0;
+            swipeStartY = 0;
+          }}
+          onTouchCancel={(e) => {
+            e.currentTarget.classList.remove('is-swiping');
+            e.currentTarget.style.transform = '';
+            swipingRight = false;
+            swipeStartX = 0;
+            swipeStartY = 0;
+          }}
+        >
         {dragConfig && (
           <button
             type="button"
@@ -496,12 +564,13 @@ export const App: React.FC = () => {
           </button>
         )}
         <button type="button" className="mobile-track-btn" onClick={onPlay}>
-          {track.coverUrl ? (
+          {getCoverUrl(track) ? (
             <img
-              src={track.coverUrl}
+              src={getCoverUrl(track)}
               alt=""
               width={46}
               height={46}
+              onError={(e) => handleCoverError(e, track)}
               style={{ borderRadius: '8px', objectFit: 'cover', flexShrink: 0 }}
             />
           ) : (
@@ -555,11 +624,12 @@ export const App: React.FC = () => {
             type="button"
             className="icon-btn"
             onClick={() => setPlaylistPickerTrack(track)}
-            aria-label="Tambah ke playlist"
+            aria-label="Opsi lagu"
           >
             ＋
           </button>
         )}
+        </div>
       </div>
     );
   };
@@ -1002,12 +1072,13 @@ export const App: React.FC = () => {
               textAlign: 'left',
             }}
           >
-            {currentTrack.coverUrl && (
+            {getCoverUrl(currentTrack) && (
               <img
-                src={currentTrack.coverUrl}
+                src={getCoverUrl(currentTrack)}
                 alt=""
                 width={40}
                 height={40}
+                onError={(e) => handleCoverError(e, currentTrack)}
                 style={{ borderRadius: '8px', objectFit: 'cover', flexShrink: 0 }}
               />
             )}
@@ -1159,7 +1230,13 @@ export const App: React.FC = () => {
             {npTab === 'player' && (
               <div style={{ display: 'flex', flexDirection: 'column', flex: 1, justifyContent: 'space-between' }}>
                 <div className="np-cover-wrap">
-                  {currentTrack.coverUrl && <img src={currentTrack.coverUrl} alt={currentTrack.title} />}
+                  {getCoverUrl(currentTrack) && (
+                    <img
+                      src={getCoverUrl(currentTrack)}
+                      alt={currentTrack.title}
+                      onError={(e) => handleCoverError(e, currentTrack)}
+                    />
+                  )}
                 </div>
 
                 <div>
@@ -1302,9 +1379,46 @@ export const App: React.FC = () => {
         <div className="modal-backdrop" onClick={() => setPlaylistPickerTrack(null)}>
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <h3 className="section-heading" style={{ marginBottom: 0 }}>Tambah ke Playlist</h3>
+              <h3 className="section-heading" style={{ marginBottom: 0 }}>Opsi Lagu</h3>
               <button type="button" className="icon-btn" onClick={() => setPlaylistPickerTrack(null)}>✕</button>
             </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' }}>
+              <button
+                type="button"
+                className="card-box"
+                style={{ textAlign: 'left', marginBottom: 0, width: '100%' }}
+                onClick={() => {
+                  machine.playNext(playlistPickerTrack);
+                  setPlaylistPickerTrack(null);
+                  showToast('Akan diputar berikutnya');
+                }}
+              >
+                <div style={{ fontWeight: 700, fontSize: '14.5px', color: 'var(--accent-text)' }}>
+                  Putar Berikutnya
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  Sisipkan tepat setelah lagu yang sedang diputar
+                </div>
+              </button>
+              <button
+                type="button"
+                className="card-box"
+                style={{ textAlign: 'left', marginBottom: 0, width: '100%' }}
+                onClick={() => {
+                  machine.addToQueue(playlistPickerTrack);
+                  setPlaylistPickerTrack(null);
+                  showToast('Ditambahkan ke antrean');
+                }}
+              >
+                <div style={{ fontWeight: 700, fontSize: '14.5px', color: 'var(--text-primary)' }}>
+                  Tambahkan ke Antrean
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  Masukkan ke bagian akhir antrean putar
+                </div>
+              </button>
+            </div>
+            <h4 className="section-heading" style={{ fontSize: '14px', marginBottom: '8px' }}>Tambah ke Playlist</h4>
             {library.playlists.length === 0 ? (
               <p className="section-sub" style={{ marginBottom: '12px' }}>
                 Belum ada playlist. Buat dulu di tab <strong>Koleksi → Playlist</strong>.

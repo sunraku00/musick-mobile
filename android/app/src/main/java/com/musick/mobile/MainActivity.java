@@ -37,7 +37,8 @@ public class MainActivity extends BridgeActivity {
                     if (host.endsWith("googlevideo.com")
                             || host.endsWith("googleusercontent.com")
                             || host.endsWith("ytimg.com")
-                            || host.endsWith("ggpht.com")) {
+                            || host.endsWith("ggpht.com")
+                            || host.endsWith("gstatic.com")) {
                         WebResourceResponse intercepted = fetchViaOkHttp(request);
                         if (intercepted != null) {
                             return intercepted;

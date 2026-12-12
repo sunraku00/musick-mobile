@@ -178,6 +178,9 @@ public class MusickBridgePlugin extends Plugin {
         obj.put("durationSec", Math.max(0, item.getDuration()));
         List<Image> thumbs = item.getThumbnails();
         String coverUrl = (thumbs != null && !thumbs.isEmpty()) ? thumbs.get(thumbs.size() - 1).getUrl() : "";
+        if ((coverUrl == null || coverUrl.isEmpty()) && !vid.isEmpty()) {
+            coverUrl = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
+        }
         obj.put("coverUrl", coverUrl);
         obj.put("isAvailable", true);
         return obj;
