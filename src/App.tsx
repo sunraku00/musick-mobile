@@ -60,6 +60,7 @@ export const App: React.FC = () => {
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
 
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [trackMenu, setTrackMenu] = useState<{ track: Track; top: number; right: number } | null>(null);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [importText, setImportText] = useState('');
   const [toast, setToast] = useState<string | null>(null);
@@ -73,6 +74,7 @@ export const App: React.FC = () => {
   const npTouchStartY = useRef<number | null>(null);
   const npTouchStartTime = useRef<number>(0);
   const npDraggingRef = useRef(false);
+  const npFromHeaderRef = useRef(false);
   const npBodyRef = useRef<HTMLDivElement | null>(null);
   const npOverlayRef = useRef<HTMLDivElement | null>(null);
   const dragListRef = useRef<HTMLDivElement | null>(null);
@@ -623,10 +625,15 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="icon-btn"
-            onClick={() => setPlaylistPickerTrack(track)}
-            aria-label="Opsi lagu"
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const top = Math.min(window.innerHeight - 170, rect.bottom + 4);
+              const right = Math.max(12, window.innerWidth - rect.right);
+              setTrackMenu({ track, top, right });
+            }}
+            aria-label="Menu lagu"
           >
-            ＋
+            ⋮
           </button>
         )}
         </div>
@@ -1145,6 +1152,9 @@ export const App: React.FC = () => {
               npTouchStartY.current = null;
               return;
             }
+            npFromHeaderRef.current = Boolean(
+              target?.closest('.np-drag-handle, .np-header, .segmented-bar')
+            );
             npTouchStartY.current = e.touches[0]?.clientY ?? null;
             npTouchStartTime.current = Date.now();
             npDraggingRef.current = false;
@@ -1154,10 +1164,12 @@ export const App: React.FC = () => {
             const currentY = e.touches[0]?.clientY ?? npTouchStartY.current;
             const deltaY = currentY - npTouchStartY.current;
             const atTop = !npBodyRef.current || npBodyRef.current.scrollTop <= 2;
-            if (deltaY > 6 && (npTab === 'player' || atTop)) {
+            if (deltaY > 6 && (npFromHeaderRef.current || npTab === 'player' || atTop)) {
               npDraggingRef.current = true;
               npOverlayRef.current.classList.add('is-dragging');
               npOverlayRef.current.style.transform = `translate3d(0, ${deltaY}px, 0)`;
+              const fade = Math.max(0.55, 1 - deltaY / 600);
+              npOverlayRef.current.style.opacity = String(fade);
             }
           }}
           onTouchEnd={(e) => {
@@ -1169,21 +1181,25 @@ export const App: React.FC = () => {
             const wasDragging = npDraggingRef.current;
             npTouchStartY.current = null;
             npDraggingRef.current = false;
+            npFromHeaderRef.current = false;
 
             if (npOverlayRef.current) {
               npOverlayRef.current.classList.remove('is-dragging');
               npOverlayRef.current.style.transform = '';
+              npOverlayRef.current.style.opacity = '';
             }
-            if (wasDragging && (deltaY > 95 || velocity > 0.4)) {
+            if (wasDragging && (deltaY > 85 || velocity > 0.35)) {
               setNowPlayingOpen(false);
             }
           }}
           onTouchCancel={() => {
             npTouchStartY.current = null;
             npDraggingRef.current = false;
+            npFromHeaderRef.current = false;
             if (npOverlayRef.current) {
               npOverlayRef.current.classList.remove('is-dragging');
               npOverlayRef.current.style.transform = '';
+              npOverlayRef.current.style.opacity = '';
             }
           }}
         >
@@ -1375,50 +1391,72 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {trackMenu && (
+        <>
+          <div className="track-menu-backdrop" onClick={() => setTrackMenu(null)} />
+          <div
+            className="track-menu-popover"
+            role="menu"
+            style={{ top: `${trackMenu.top}px`, right: `${trackMenu.right}px` }}
+          >
+            <button
+              type="button"
+              className="track-menu-item"
+              role="menuitem"
+              onClick={() => {
+                machine.playNext(trackMenu.track);
+                setTrackMenu(null);
+                showToast('Akan diputar berikutnya');
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 6h14M3 12h10M3 18h7" />
+                <polygon points="16 12 22 15.5 16 19 16 12" fill="currentColor" stroke="none" />
+              </svg>
+              <span>Putar Berikutnya</span>
+            </button>
+            <button
+              type="button"
+              className="track-menu-item"
+              role="menuitem"
+              onClick={() => {
+                machine.addToQueue(trackMenu.track);
+                setTrackMenu(null);
+                showToast('Ditambahkan ke antrean');
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 6h18M3 12h18M3 18h10" />
+                <polygon points="17 15 22 18 17 21 17 15" fill="currentColor" stroke="none" />
+              </svg>
+              <span>Tambah ke Antrean</span>
+            </button>
+            <button
+              type="button"
+              className="track-menu-item"
+              role="menuitem"
+              onClick={() => {
+                const t = trackMenu.track;
+                setTrackMenu(null);
+                setPlaylistPickerTrack(t);
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span>Tambah ke Playlist</span>
+            </button>
+          </div>
+        </>
+      )}
+
       {playlistPickerTrack && (
         <div className="modal-backdrop" onClick={() => setPlaylistPickerTrack(null)}>
           <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <h3 className="section-heading" style={{ marginBottom: 0 }}>Opsi Lagu</h3>
+              <h3 className="section-heading" style={{ marginBottom: 0 }}>Tambah ke Playlist</h3>
               <button type="button" className="icon-btn" onClick={() => setPlaylistPickerTrack(null)}>✕</button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' }}>
-              <button
-                type="button"
-                className="card-box"
-                style={{ textAlign: 'left', marginBottom: 0, width: '100%' }}
-                onClick={() => {
-                  machine.playNext(playlistPickerTrack);
-                  setPlaylistPickerTrack(null);
-                  showToast('Akan diputar berikutnya');
-                }}
-              >
-                <div style={{ fontWeight: 700, fontSize: '14.5px', color: 'var(--accent-text)' }}>
-                  Putar Berikutnya
-                </div>
-                <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                  Sisipkan tepat setelah lagu yang sedang diputar
-                </div>
-              </button>
-              <button
-                type="button"
-                className="card-box"
-                style={{ textAlign: 'left', marginBottom: 0, width: '100%' }}
-                onClick={() => {
-                  machine.addToQueue(playlistPickerTrack);
-                  setPlaylistPickerTrack(null);
-                  showToast('Ditambahkan ke antrean');
-                }}
-              >
-                <div style={{ fontWeight: 700, fontSize: '14.5px', color: 'var(--text-primary)' }}>
-                  Tambahkan ke Antrean
-                </div>
-                <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                  Masukkan ke bagian akhir antrean putar
-                </div>
-              </button>
-            </div>
-            <h4 className="section-heading" style={{ fontSize: '14px', marginBottom: '8px' }}>Tambah ke Playlist</h4>
             {library.playlists.length === 0 ? (
               <p className="section-sub" style={{ marginBottom: '12px' }}>
                 Belum ada playlist. Buat dulu di tab <strong>Koleksi → Playlist</strong>.
