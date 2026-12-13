@@ -29,7 +29,7 @@ import { parseClientLrcText } from './utils/lrcParser';
 import { buildSmartMixQueue } from './utils/smartQueue';
 
 type MobileTab = 'home' | 'search' | 'library';
-type LibraryTab = 'liked' | 'playlists' | 'offline' | 'backup';
+type LibraryTab = 'liked' | 'playlists' | 'offline';
 type SearchTab = 'songs' | 'artists' | 'albums';
 type NowPlayingTab = 'player' | 'lyrics' | 'queue';
 
@@ -71,6 +71,7 @@ export const App: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [npTab, setNpTab] = useState<NowPlayingTab>('player');
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
@@ -840,13 +841,26 @@ export const App: React.FC = () => {
           <img src={logoImg} alt="Musick" />
           <span>Musick Mobile</span>
         </div>
-        <button
-          type="button"
-          className="pill-btn"
-          onClick={() => setLibrary((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }))}
-        >
-          {library.theme === 'dark' ? 'Terang' : 'Gelap'}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button
+            type="button"
+            className="pill-btn"
+            onClick={() => setLibrary((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }))}
+          >
+            {library.theme === 'dark' ? 'Terang' : 'Gelap'}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Pengaturan dan Cadangan"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+        </div>
       </header>
 
       <main className="mobile-main">
@@ -1120,13 +1134,12 @@ export const App: React.FC = () => {
 
         {tab === 'library' && (
           <div>
-            <div className="segmented-bar is-4">
+            <div className="segmented-bar">
               {(
                 [
                   { id: 'liked', label: `Disukai (${library.likedTracks.length})` },
                   { id: 'playlists', label: `Playlist (${library.playlists.length})` },
                   { id: 'offline', label: `Offline (${library.offlineTracks.length})` },
-                  { id: 'backup', label: 'Cadangan' },
                 ] as const
               ).map((item) => (
                 <button
@@ -1357,8 +1370,27 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {libTab === 'backup' && (
-              <div>
+          </div>
+        )}
+      </main>
+
+      {settingsOpen && (
+        <div
+          className="now-playing-overlay is-open"
+          role="dialog"
+          aria-label="Pengaturan dan Cadangan"
+          style={{ gridTemplateRows: 'auto 1fr', zIndex: 55 }}
+        >
+          <div className="np-header" style={{ borderBottom: '1px solid var(--border-subtle)', background: 'var(--bg-surface)' }}>
+            <button type="button" className="pill-btn" onClick={() => setSettingsOpen(false)}>
+              ← Kembali
+            </button>
+            <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
+              Pengaturan &amp; Cadangan
+            </span>
+            <div style={{ width: '76px' }} />
+          </div>
+          <div className="np-body" style={{ paddingTop: '14px' }}>
                 <div className="card-box">
                   <h3 className="section-heading" style={{ fontSize: '15px' }}>Prioritas Penyedia Lirik</h3>
                   <p className="section-sub" style={{ marginBottom: '12px' }}>
@@ -1485,10 +1517,8 @@ export const App: React.FC = () => {
                   </button>
                 </div>
               </div>
-            )}
-          </div>
-        )}
-      </main>
+        </div>
+      )}
 
       {Object.entries(downloadProgress).map(([vid, info]) => (
         <div key={vid} className="download-banner" role="status">
