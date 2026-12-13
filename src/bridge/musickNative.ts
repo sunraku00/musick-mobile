@@ -13,6 +13,7 @@ export interface NativeLyricsResponse {
   found: boolean;
   syncedLyrics?: string;
   plainLyrics?: string;
+  source?: string;
 }
 
 export interface DownloadProgressEvent {
@@ -43,9 +44,11 @@ export interface MusickBridgePlugin {
     repeatMode: 'off' | 'all' | 'one';
   }): Promise<void>;
   fetchLyrics(options: {
+    videoId?: string;
     title: string;
     artist: string;
     durationSec?: number;
+    providers?: string[];
   }): Promise<NativeLyricsResponse>;
   getCollectionDetail(options: {
     type: 'artist' | 'album';

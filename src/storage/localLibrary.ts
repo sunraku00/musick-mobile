@@ -51,6 +51,23 @@ export interface OfflineTrackItem extends Track {
   downloadedAt: string;
 }
 
+export type LyricsProviderId = 'betterlyrics' | 'lrclib' | 'lyricsplus' | 'kugou' | 'youtube';
+
+export interface LyricsProviderConfig {
+  id: LyricsProviderId;
+  label: string;
+  description: string;
+  enabled: boolean;
+}
+
+export const DEFAULT_LYRICS_PROVIDERS: LyricsProviderConfig[] = [
+  { id: 'betterlyrics', label: 'Better Lyrics', description: 'Lirik sinkron dari Better Lyrics API', enabled: true },
+  { id: 'lrclib', label: 'LrcLib', description: 'Database lirik sinkron dari komunitas', enabled: true },
+  { id: 'lyricsplus', label: 'LyricsPlus', description: 'Lirik sinkron dari berbagai sumber', enabled: true },
+  { id: 'kugou', label: 'KuGou', description: 'Mengambil lirik dari platform KuGou', enabled: true },
+  { id: 'youtube', label: 'YouTube Music', description: 'Fallback subtitle/lirik dari YouTube', enabled: true },
+];
+
 export interface LocalLibraryData {
   likedTracks: Track[];
   playlists: LocalPlaylist[];
@@ -58,6 +75,7 @@ export interface LocalLibraryData {
   historyTracks: Track[];
   recentQueries: string[];
   theme: 'dark' | 'light';
+  lyricsProviders: LyricsProviderConfig[];
 }
 
 const DEFAULT_LIBRARY: LocalLibraryData = {
@@ -67,6 +85,7 @@ const DEFAULT_LIBRARY: LocalLibraryData = {
   historyTracks: [],
   recentQueries: [],
   theme: 'dark',
+  lyricsProviders: DEFAULT_LYRICS_PROVIDERS,
 };
 
 function trackKey(track: Track): string {
@@ -85,6 +104,9 @@ export function loadLibrary(): LocalLibraryData {
       historyTracks: Array.isArray(parsed.historyTracks) ? parsed.historyTracks : [],
       recentQueries: Array.isArray(parsed.recentQueries) ? parsed.recentQueries : [],
       theme: parsed.theme === 'light' ? 'light' : 'dark',
+      lyricsProviders: Array.isArray(parsed.lyricsProviders) && parsed.lyricsProviders.length > 0
+        ? parsed.lyricsProviders
+        : DEFAULT_LYRICS_PROVIDERS,
     };
   } catch {
     return { ...DEFAULT_LIBRARY };

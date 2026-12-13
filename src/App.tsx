@@ -355,17 +355,25 @@ export const App: React.FC = () => {
     setLyrics(null);
 
     const artist = track.artists[0]?.name || '';
+    const videoId = track.sourceId || track.id.replace('ytmusic:', '');
+    const enabledProviders = libraryRef.current.lyricsProviders
+      .filter((p) => p.enabled)
+      .map((p) => p.id);
+
     void MusickBridge.fetchLyrics({
+      videoId,
       title: track.title,
       artist,
       durationSec: track.durationSec || 0,
+      providers: enabledProviders,
     })
       .then((res) => {
         if (cancelled) return;
         if (res.found && (res.syncedLyrics || res.plainLyrics)) {
+          const sourceLabel = res.source || 'LrcLib';
           const parsed = parseClientLrcText(
             res.syncedLyrics || res.plainLyrics || '',
-            res.syncedLyrics ? 'LrcLib (Tersinkron)' : 'LrcLib (Teks)'
+            res.syncedLyrics ? `${sourceLabel} (Tersinkron)` : `${sourceLabel} (Teks)`
           );
           setLyrics(parsed);
         } else {
@@ -1352,6 +1360,82 @@ export const App: React.FC = () => {
             {libTab === 'backup' && (
               <div>
                 <div className="card-box">
+                  <h3 className="section-heading" style={{ fontSize: '15px' }}>Prioritas Penyedia Lirik</h3>
+                  <p className="section-sub" style={{ marginBottom: '12px' }}>
+                    Urutan pencarian lirik otomatis dari atas ke bawah.
+                  </p>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {library.lyricsProviders.map((prov, idx) => (
+                      <div
+                        key={prov.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '8px 10px',
+                          borderRadius: '10px',
+                          background: 'var(--bg-elevated)',
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                            {idx + 1}. {prov.label}
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                            {prov.description}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ minWidth: '34px', minHeight: '34px', fontSize: '14px' }}
+                          disabled={idx === 0}
+                          aria-label="Naikkan prioritas"
+                          onClick={() => {
+                            setLibrary((prev) => ({
+                              ...prev,
+                              lyricsProviders: reorderItems(prev.lyricsProviders, idx, idx - 1),
+                            }));
+                          }}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ minWidth: '34px', minHeight: '34px', fontSize: '14px' }}
+                          disabled={idx === library.lyricsProviders.length - 1}
+                          aria-label="Turunkan prioritas"
+                          onClick={() => {
+                            setLibrary((prev) => ({
+                              ...prev,
+                              lyricsProviders: reorderItems(prev.lyricsProviders, idx, idx + 1),
+                            }));
+                          }}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          className={`pill-btn${prov.enabled ? ' is-accent' : ''}`}
+                          style={{ minHeight: '32px', padding: '0 10px', fontSize: '11.5px' }}
+                          onClick={() => {
+                            setLibrary((prev) => ({
+                              ...prev,
+                              lyricsProviders: prev.lyricsProviders.map((p) =>
+                                p.id === prov.id ? { ...p, enabled: !p.enabled } : p
+                              ),
+                            }));
+                          }}
+                        >
+                          {prov.enabled ? 'Aktif' : 'Mati'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="card-box">
                   <h3 className="section-heading" style={{ fontSize: '15px' }}>Ekspor Cadangan JSON</h3>
                   <p className="section-sub" style={{ marginBottom: '12px' }}>
                     Simpan Lagu Disukai, Playlist, dan Riwayat ke format JSON (kompatibel dengan versi desktop).
@@ -1762,6 +1846,11 @@ export const App: React.FC = () => {
                   <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '16px', lineHeight: 1.7, color: 'var(--text-primary)' }}>
                     {lyrics.text}
                   </pre>
+                )}
+                {!isLoadingLyrics && lyrics?.available && lyrics.source && (
+                  <p className="section-sub" style={{ textAlign: 'center', marginTop: '18px', fontSize: '12px' }}>
+                    Sumber: {lyrics.source}
+                  </p>
                 )}
               </div>
             )}

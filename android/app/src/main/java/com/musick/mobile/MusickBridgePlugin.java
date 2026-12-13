@@ -660,9 +660,11 @@ public class MusickBridgePlugin extends Plugin {
 
     @PluginMethod
     public void fetchLyrics(PluginCall call) {
+        String videoId = call.getString("videoId", "").trim();
         String title = call.getString("title", "").trim();
         String artist = call.getString("artist", "").trim();
         int durationSec = call.getInt("durationSec", 0);
+        JSArray providersArr = call.getArray("providers");
 
         if (title.isEmpty()) {
             JSObject empty = new JSObject();
@@ -671,52 +673,53 @@ public class MusickBridgePlugin extends Plugin {
             return;
         }
 
+        List<String> providers = new java.util.ArrayList<>();
+        if (providersArr != null && providersArr.length() > 0) {
+            for (int i = 0; i < providersArr.length(); i++) {
+                String p = providersArr.optString(i, "").trim().toLowerCase();
+                if (!p.isEmpty()) providers.add(p);
+            }
+        }
+        if (providers.isEmpty()) {
+            providers.add("betterlyrics");
+            providers.add("lrclib");
+            providers.add("lyricsplus");
+            providers.add("kugou");
+            providers.add("youtube");
+        }
+
         EXECUTOR.execute(() -> {
             try {
-                String cleanTitle = title.replaceAll("\\s*[(\\[](?:feat\\.?|ft\\.?|official|audio|video|lyrics|live|remix)[^)\\]]*[)\\]]", "").trim();
-                String url = "https://lrclib.net/api/get?track_name="
-                        + URLEncoder.encode(cleanTitle.isEmpty() ? title : cleanTitle, StandardCharsets.UTF_8.name())
-                        + "&artist_name="
-                        + URLEncoder.encode(artist, StandardCharsets.UTF_8.name())
-                        + (durationSec > 0 ? "&duration=" + durationSec : "");
+                String rawClean = title.replaceAll("\\s*[(\\[](?:feat\\.?|ft\\.?|official|audio|video|lyrics|live|remix)[^)\\]]*[)\\]]", "").trim();
+                String cleanTitle = rawClean.isEmpty() ? title : rawClean;
 
-                Request req = new Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "MusickMobile/1.0 (https://github.com/musick)")
-                        .build();
-
-                try (Response res = NewPipeDownloader.getInstance().getClient().newCall(req).execute()) {
-                    if (res.isSuccessful() && res.body() != null) {
-                        JSObject json = new JSObject(res.body().string());
-                        JSObject out = new JSObject();
-                        out.put("found", true);
-                        out.put("syncedLyrics", json.optString("syncedLyrics", ""));
-                        out.put("plainLyrics", json.optString("plainLyrics", ""));
-                        call.resolve(out);
-                        return;
-                    }
-                }
-
-                // Fallback ke search endpoint jika exact match tidak ketemu
-                String searchUrl = "https://lrclib.net/api/search?q="
-                        + URLEncoder.encode((cleanTitle.isEmpty() ? title : cleanTitle) + " " + artist, StandardCharsets.UTF_8.name());
-                Request searchReq = new Request.Builder()
-                        .url(searchUrl)
-                        .header("User-Agent", "MusickMobile/1.0 (https://github.com/musick)")
-                        .build();
-
-                try (Response res = NewPipeDownloader.getInstance().getClient().newCall(searchReq).execute()) {
-                    if (res.isSuccessful() && res.body() != null) {
-                        JSArray arr = new JSArray(res.body().string());
-                        if (arr.length() > 0) {
-                            org.json.JSONObject first = arr.getJSONObject(0);
-                            JSObject out = new JSObject();
-                            out.put("found", true);
-                            out.put("syncedLyrics", first.optString("syncedLyrics", ""));
-                            out.put("plainLyrics", first.optString("plainLyrics", ""));
-                            call.resolve(out);
-                            return;
+                for (String provider : providers) {
+                    JSObject result = null;
+                    try {
+                        switch (provider) {
+                            case "betterlyrics":
+                                result = fetchFromBetterLyrics(cleanTitle, artist);
+                                break;
+                            case "lrclib":
+                                result = fetchFromLrcLib(cleanTitle, artist, durationSec);
+                                break;
+                            case "lyricsplus":
+                                result = fetchFromLyricsPlus(cleanTitle, artist, durationSec);
+                                break;
+                            case "kugou":
+                                result = fetchFromKuGou(cleanTitle, artist, durationSec);
+                                break;
+                            case "youtube":
+                                if (!videoId.isEmpty()) {
+                                    result = fetchFromYouTubeCaptions(videoId);
+                                }
+                                break;
                         }
+                    } catch (Throwable ignored) {}
+
+                    if (result != null && result.optBoolean("found", false)) {
+                        call.resolve(result);
+                        return;
                     }
                 }
 
@@ -729,6 +732,287 @@ public class MusickBridgePlugin extends Plugin {
                 call.resolve(empty);
             }
         });
+    }
+
+    private String formatLrcTime(long ms) {
+        long clamped = Math.max(0L, ms);
+        long mins = clamped / 60000L;
+        long secs = (clamped % 60000L) / 1000L;
+        long centis = (clamped % 1000L) / 10L;
+        return String.format(java.util.Locale.US, "[%02d:%02d.%02d]", mins, secs, centis);
+    }
+
+    private long parseTimestampMs(String raw) {
+        if (raw == null || raw.isEmpty()) return -1L;
+        String s = raw.trim().replace(',', '.');
+        if (s.endsWith("s")) {
+            try {
+                return (long) (Double.parseDouble(s.substring(0, s.length() - 1)) * 1000.0);
+            } catch (Throwable ignored) {
+                return -1L;
+            }
+        }
+        String[] parts = s.split(":");
+        try {
+            if (parts.length == 3) {
+                double sec = Double.parseDouble(parts[2]);
+                return (Long.parseLong(parts[0]) * 3600L + Long.parseLong(parts[1]) * 60L) * 1000L + (long) (sec * 1000.0);
+            } else if (parts.length == 2) {
+                double sec = Double.parseDouble(parts[1]);
+                return Long.parseLong(parts[0]) * 60000L + (long) (sec * 1000.0);
+            }
+        } catch (Throwable ignored) {}
+        return -1L;
+    }
+
+    private String ttmlToLrc(String ttml) {
+        if (ttml == null || ttml.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        Matcher m = Pattern.compile("<p[^>]*\\bbegin=\"([^\"]+)\"[^>]*>(.*?)</p>", Pattern.DOTALL).matcher(ttml);
+        while (m.find()) {
+            long ms = parseTimestampMs(m.group(1));
+            String text = m.group(2).replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+            if (ms >= 0 && !text.isEmpty()) {
+                sb.append(formatLrcTime(ms)).append(text).append('\n');
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    private JSObject fetchFromBetterLyrics(String title, String artist) throws Exception {
+        String url = "https://lyrics-api.boidu.dev/getLyrics?a="
+                + URLEncoder.encode(artist, StandardCharsets.UTF_8.name())
+                + "&s="
+                + URLEncoder.encode(title, StandardCharsets.UTF_8.name());
+        Request req = new Request.Builder()
+                .url(url)
+                .header("User-Agent", "MusickMobile/1.0")
+                .build();
+        try (Response res = NewPipeDownloader.getInstance().getClient().newCall(req).execute()) {
+            if (!res.isSuccessful() || res.body() == null) return null;
+            String raw = res.body().string();
+            if (raw.trim().isEmpty()) return null;
+            JSObject json = new JSObject(raw);
+            String ttml = json.optString("ttml", "");
+            String lrc = !ttml.isEmpty() ? ttmlToLrc(ttml) : json.optString("lrc", "");
+            String plain = json.optString("lyrics", "");
+            if (lrc.isEmpty() && plain.isEmpty()) return null;
+            JSObject out = new JSObject();
+            out.put("found", true);
+            out.put("syncedLyrics", lrc);
+            out.put("plainLyrics", plain);
+            out.put("source", "Better Lyrics");
+            return out;
+        }
+    }
+
+    private JSObject fetchFromLrcLib(String title, String artist, int durationSec) throws Exception {
+        String url = "https://lrclib.net/api/get?track_name="
+                + URLEncoder.encode(title, StandardCharsets.UTF_8.name())
+                + "&artist_name="
+                + URLEncoder.encode(artist, StandardCharsets.UTF_8.name())
+                + (durationSec > 0 ? "&duration=" + durationSec : "");
+
+        Request req = new Request.Builder()
+                .url(url)
+                .header("User-Agent", "MusickMobile/1.0 (https://github.com/musick)")
+                .build();
+
+        try (Response res = NewPipeDownloader.getInstance().getClient().newCall(req).execute()) {
+            if (res.isSuccessful() && res.body() != null) {
+                JSObject json = new JSObject(res.body().string());
+                String synced = json.optString("syncedLyrics", "");
+                String plain = json.optString("plainLyrics", "");
+                if (!synced.isEmpty() || !plain.isEmpty()) {
+                    JSObject out = new JSObject();
+                    out.put("found", true);
+                    out.put("syncedLyrics", synced);
+                    out.put("plainLyrics", plain);
+                    out.put("source", "LrcLib");
+                    return out;
+                }
+            }
+        }
+
+        String searchUrl = "https://lrclib.net/api/search?q="
+                + URLEncoder.encode(title + " " + artist, StandardCharsets.UTF_8.name());
+        Request searchReq = new Request.Builder()
+                .url(searchUrl)
+                .header("User-Agent", "MusickMobile/1.0 (https://github.com/musick)")
+                .build();
+
+        try (Response res = NewPipeDownloader.getInstance().getClient().newCall(searchReq).execute()) {
+            if (res.isSuccessful() && res.body() != null) {
+                JSArray arr = new JSArray(res.body().string());
+                if (arr.length() > 0) {
+                    org.json.JSONObject first = arr.getJSONObject(0);
+                    String synced = first.optString("syncedLyrics", "");
+                    String plain = first.optString("plainLyrics", "");
+                    if (!synced.isEmpty() || !plain.isEmpty()) {
+                        JSObject out = new JSObject();
+                        out.put("found", true);
+                        out.put("syncedLyrics", synced);
+                        out.put("plainLyrics", plain);
+                        out.put("source", "LrcLib");
+                        return out;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private JSObject fetchFromLyricsPlus(String title, String artist, int durationSec) {
+        String[] mirrors = new String[] {
+                "https://lyricsplus.binimum.org",
+                "https://lyricsplus.atomix.one",
+                "https://lyrics-plus-backend.vercel.app"
+        };
+        for (String base : mirrors) {
+            try {
+                String url = base + "/v2/lyrics/get?title="
+                        + URLEncoder.encode(title, StandardCharsets.UTF_8.name())
+                        + "&artist="
+                        + URLEncoder.encode(artist, StandardCharsets.UTF_8.name())
+                        + (durationSec > 0 ? "&duration=" + durationSec : "");
+                Request req = new Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "MusickMobile/1.0")
+                        .build();
+                try (Response res = NewPipeDownloader.getInstance().getClient().newCall(req).execute()) {
+                    if (!res.isSuccessful() || res.body() == null) continue;
+                    JSObject json = new JSObject(res.body().string());
+                    org.json.JSONArray arr = json.optJSONArray("lyrics");
+                    if (arr == null || arr.length() == 0) continue;
+                    StringBuilder lrc = new StringBuilder();
+                    StringBuilder plain = new StringBuilder();
+                    for (int i = 0; i < arr.length(); i++) {
+                        org.json.JSONObject line = arr.optJSONObject(i);
+                        if (line == null) continue;
+                        String text = line.optString("text", "").trim();
+                        if (text.isEmpty()) continue;
+                        long timeMs = line.optLong("time", -1L);
+                        if (timeMs >= 0) {
+                            lrc.append(formatLrcTime(timeMs)).append(text).append('\n');
+                        }
+                        plain.append(text).append('\n');
+                    }
+                    if (lrc.length() > 0 || plain.length() > 0) {
+                        JSObject out = new JSObject();
+                        out.put("found", true);
+                        out.put("syncedLyrics", lrc.toString().trim());
+                        out.put("plainLyrics", plain.toString().trim());
+                        out.put("source", "LyricsPlus");
+                        return out;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private JSObject fetchFromKuGou(String title, String artist, int durationSec) throws Exception {
+        String keyword = (artist.isEmpty() ? title : artist + " - " + title);
+        String searchUrl = "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword="
+                + URLEncoder.encode(keyword, StandardCharsets.UTF_8.name())
+                + (durationSec > 0 ? "&duration=" + (durationSec * 1000L) : "");
+        Request searchReq = new Request.Builder()
+                .url(searchUrl)
+                .header("User-Agent", "MusickMobile/1.0")
+                .build();
+
+        String id = "";
+        String accessKey = "";
+        try (Response res = NewPipeDownloader.getInstance().getClient().newCall(searchReq).execute()) {
+            if (!res.isSuccessful() || res.body() == null) return null;
+            JSObject json = new JSObject(res.body().string());
+            org.json.JSONArray candidates = json.optJSONArray("candidates");
+            if (candidates == null || candidates.length() == 0) return null;
+            org.json.JSONObject first = candidates.getJSONObject(0);
+            id = first.optString("id", "");
+            accessKey = first.optString("accesskey", "");
+        }
+        if (id.isEmpty() || accessKey.isEmpty()) return null;
+
+        String dlUrl = "https://lyrics.kugou.com/download?ver=1&client=pc&id="
+                + URLEncoder.encode(id, StandardCharsets.UTF_8.name())
+                + "&accesskey="
+                + URLEncoder.encode(accessKey, StandardCharsets.UTF_8.name())
+                + "&fmt=lrc&charset=utf8";
+        Request dlReq = new Request.Builder()
+                .url(dlUrl)
+                .header("User-Agent", "MusickMobile/1.0")
+                .build();
+        try (Response res = NewPipeDownloader.getInstance().getClient().newCall(dlReq).execute()) {
+            if (!res.isSuccessful() || res.body() == null) return null;
+            JSObject json = new JSObject(res.body().string());
+            String b64 = json.optString("content", "");
+            if (b64.isEmpty()) return null;
+            byte[] decoded = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+            String lrcText = new String(decoded, StandardCharsets.UTF_8).trim();
+            if (lrcText.isEmpty()) return null;
+            JSObject out = new JSObject();
+            out.put("found", true);
+            out.put("syncedLyrics", lrcText);
+            out.put("plainLyrics", "");
+            out.put("source", "KuGou");
+            return out;
+        }
+    }
+
+    private JSObject fetchFromYouTubeCaptions(String videoId) throws Exception {
+        StreamInfo info = getOrFetchStreamInfo(videoId);
+        List<org.schabi.newpipe.extractor.stream.SubtitlesStream> subs = info.getSubtitles();
+        if (subs == null || subs.isEmpty()) return null;
+
+        org.schabi.newpipe.extractor.stream.SubtitlesStream chosen = null;
+        for (org.schabi.newpipe.extractor.stream.SubtitlesStream s : subs) {
+            if (!s.isAutoGenerated()) {
+                chosen = s;
+                break;
+            }
+        }
+        if (chosen == null) chosen = subs.get(0);
+
+        String subUrl = chosen.getContent();
+        if (subUrl == null || subUrl.isEmpty()) return null;
+        Request req = new Request.Builder()
+                .url(subUrl)
+                .header("User-Agent", "MusickMobile/1.0")
+                .build();
+        try (Response res = NewPipeDownloader.getInstance().getClient().newCall(req).execute()) {
+            if (!res.isSuccessful() || res.body() == null) return null;
+            String raw = res.body().string();
+            String lrc = ttmlToLrc(raw);
+            if (lrc.isEmpty()) {
+                // Fallback VTT atau teks polos
+                StringBuilder vttLrc = new StringBuilder();
+                String[] blocks = raw.split("\\r?\\n\\r?\\n");
+                for (String block : blocks) {
+                    String[] lines = block.split("\\r?\\n");
+                    long ms = -1L;
+                    StringBuilder txt = new StringBuilder();
+                    for (String line : lines) {
+                        if (line.contains("-->")) {
+                            ms = parseTimestampMs(line.split("-->")[0]);
+                        } else if (ms >= 0 && !line.trim().isEmpty()) {
+                            txt.append(line.replaceAll("<[^>]+>", "").trim()).append(' ');
+                        }
+                    }
+                    if (ms >= 0 && txt.length() > 0) {
+                        vttLrc.append(formatLrcTime(ms)).append(txt.toString().trim()).append('\n');
+                    }
+                }
+                lrc = vttLrc.toString().trim();
+            }
+            if (lrc.isEmpty()) return null;
+            JSObject out = new JSObject();
+            out.put("found", true);
+            out.put("syncedLyrics", lrc);
+            out.put("plainLyrics", "");
+            out.put("source", "YouTube Music");
+            return out;
+        }
     }
 
     @PluginMethod
