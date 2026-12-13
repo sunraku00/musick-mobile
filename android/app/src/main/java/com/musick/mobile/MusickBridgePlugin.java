@@ -214,23 +214,49 @@ public class MusickBridgePlugin extends Plugin {
                 ensureInit();
                 CompletableFuture<JSArray> tracksFuture = CompletableFuture.supplyAsync(() -> {
                     JSArray arr = new JSArray();
-                    try {
-                        SearchExtractor extractor = ServiceList.YouTube.getSearchExtractor(
-                                query,
-                                Collections.singletonList("music_songs"),
-                                ""
-                        );
-                        extractor.fetchPage();
-                        for (InfoItem item : extractor.getInitialPage().getItems()) {
-                            if (item instanceof StreamInfoItem) {
-                                StreamInfoItem s = (StreamInfoItem) item;
-                                if (!extractVideoId(s.getUrl()).isEmpty()) {
-                                    arr.put(mapStreamItem(s));
+                    java.util.Set<String> seenVids = new java.util.HashSet<>();
+                    String[] filters = new String[] { "music_songs", "music_videos" };
+                    for (String contentFilter : filters) {
+                        try {
+                            SearchExtractor extractor = ServiceList.YouTube.getSearchExtractor(
+                                    query,
+                                    Collections.singletonList(contentFilter),
+                                    ""
+                            );
+                            extractor.fetchPage();
+                            for (InfoItem item : extractor.getInitialPage().getItems()) {
+                                if (item instanceof StreamInfoItem) {
+                                    StreamInfoItem s = (StreamInfoItem) item;
+                                    String vid = extractVideoId(s.getUrl());
+                                    if (!vid.isEmpty() && seenVids.add(vid)) {
+                                        arr.put(mapStreamItem(s));
+                                    }
                                 }
+                                if (arr.length() >= 30) break;
                             }
-                            if (arr.length() >= 25) break;
-                        }
-                    } catch (Throwable ignored) {}
+                        } catch (Throwable ignored) {}
+                        if (arr.length() >= 30) break;
+                    }
+                    if (arr.length() < 12) {
+                        try {
+                            SearchExtractor ytExtractor = ServiceList.YouTube.getSearchExtractor(
+                                    query,
+                                    Collections.singletonList("videos"),
+                                    ""
+                            );
+                            ytExtractor.fetchPage();
+                            for (InfoItem item : ytExtractor.getInitialPage().getItems()) {
+                                if (item instanceof StreamInfoItem) {
+                                    StreamInfoItem s = (StreamInfoItem) item;
+                                    String vid = extractVideoId(s.getUrl());
+                                    if (!vid.isEmpty() && seenVids.add(vid)) {
+                                        arr.put(mapStreamItem(s));
+                                    }
+                                }
+                                if (arr.length() >= 30) break;
+                            }
+                        } catch (Throwable ignored) {}
+                    }
                     return arr;
                 }, EXECUTOR);
 
