@@ -83,6 +83,8 @@ export const App: React.FC = () => {
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
   const needsNativeLoadRef = useRef(false);
   const isRestoringRef = useRef(false);
+  const skipNextResolveRef = useRef(false);
+  const lastQueueSigRef = useRef('');
   const lastSnapshotSaveRef = useRef(0);
   const lastTrackIdRef = useRef<string | null>(null);
   const miniTouchStartY = useRef<number | null>(null);
@@ -146,6 +148,21 @@ export const App: React.FC = () => {
           });
         }
 
+        const queueSig = `${ev.state.currentIndex}|${ev.state.repeatMode}|${ev.state.queue.map((t) => t.sourceId || t.id).join(',')}`;
+        if (queueSig !== lastQueueSigRef.current) {
+          lastQueueSigRef.current = queueSig;
+          void MusickBridge.syncQueue({
+            queue: ev.state.queue.map((t) => ({
+              videoId: t.sourceId || t.id.replace('ytmusic:', ''),
+              title: t.title,
+              artist: t.artists.map((a) => a.name).join(', '),
+              coverUrl: t.coverUrl || '',
+            })),
+            currentIndex: ev.state.currentIndex,
+            repeatMode: ev.state.repeatMode,
+          }).catch(() => {});
+        }
+
         if (!isRestoringRef.current) {
           if (ev.state.status === 'paused') {
             void MusickBridge.setNativePlaying({ playing: false }).catch(() => {});
@@ -178,6 +195,12 @@ export const App: React.FC = () => {
           ...prev,
           historyTracks: recordHistoryTrack(prev.historyTracks, track),
         }));
+
+        if (skipNextResolveRef.current) {
+          skipNextResolveRef.current = false;
+          machine.onStreamResolved(ev.playRequestId);
+          return;
+        }
 
         void MusickBridge.playNativeTrack({
           videoId,
@@ -246,17 +269,35 @@ export const App: React.FC = () => {
       });
     });
 
-    const snapshot = loadPlayerSnapshot();
-    if (snapshot) {
-      isRestoringRef.current = true;
-      machine.restoreState(snapshot);
-      isRestoringRef.current = false;
+    const p5 = MusickBridge.addListener('nativeTrackChanged', (ev) => {
+      const current = machine.getState();
+      if (typeof ev.index === 'number' && ev.index >= 0 && ev.index < current.queue.length && ev.index !== current.currentIndex) {
+        skipNextResolveRef.current = true;
+        machine.playIndex(ev.index);
+      }
+    });
+
+    const syncFromNative = () => {
       void MusickBridge.getPlaybackState()
         .then((nativeState) => {
+          const current = machine.getState();
+          if (
+            typeof nativeState.currentIndex === 'number' &&
+            nativeState.currentIndex >= 0 &&
+            nativeState.currentIndex < current.queue.length &&
+            nativeState.currentIndex !== current.currentIndex
+          ) {
+            skipNextResolveRef.current = true;
+            machine.playIndex(nativeState.currentIndex);
+          }
           if (nativeState.status === 'playing' || nativeState.status === 'loading') {
             needsNativeLoadRef.current = false;
             isRestoringRef.current = true;
-            machine.play();
+            if (machine.getState().status === 'loading') {
+              machine.onStreamResolved(machine.getState().playRequestId);
+            } else {
+              machine.play();
+            }
             isRestoringRef.current = false;
             if (nativeState.durationSec > 0 || nativeState.positionSec >= 0) {
               machine.onTimeUpdate(nativeState.positionSec, nativeState.durationSec);
@@ -273,14 +314,31 @@ export const App: React.FC = () => {
         .catch(() => {
           needsNativeLoadRef.current = true;
         });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncFromNative();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const snapshot = loadPlayerSnapshot();
+    if (snapshot) {
+      isRestoringRef.current = true;
+      machine.restoreState(snapshot);
+      isRestoringRef.current = false;
+      syncFromNative();
     }
 
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
       unsubMachine();
       void p1.then((h) => h.remove());
       void p2.then((h) => h.remove());
       void p3.then((h) => h.remove());
       void p4.then((h) => h.remove());
+      void p5.then((h) => h.remove());
     };
   }, [machine]);
 

@@ -5,6 +5,7 @@ export interface NativePlaybackStateEvent {
   status: 'idle' | 'loading' | 'playing' | 'paused' | 'error';
   positionSec: number;
   durationSec: number;
+  currentIndex?: number;
   error?: string;
 }
 
@@ -36,6 +37,11 @@ export interface MusickBridgePlugin {
   seekNative(options: { positionSec: number }): Promise<void>;
   setNavAvailability(options: { hasNext: boolean; hasPrevious: boolean }): Promise<void>;
   getPlaybackState(): Promise<NativePlaybackStateEvent>;
+  syncQueue(options: {
+    queue: Array<{ videoId: string; title: string; artist: string; coverUrl: string }>;
+    currentIndex: number;
+    repeatMode: 'off' | 'all' | 'one';
+  }): Promise<void>;
   fetchLyrics(options: {
     title: string;
     artist: string;
@@ -63,6 +69,10 @@ export interface MusickBridgePlugin {
   addListener(
     eventName: 'downloadProgress',
     listenerFunc: (event: DownloadProgressEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'nativeTrackChanged',
+    listenerFunc: (event: { index: number }) => void
   ): Promise<PluginListenerHandle>;
 }
 

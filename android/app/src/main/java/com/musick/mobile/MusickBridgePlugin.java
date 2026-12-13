@@ -60,7 +60,24 @@ public class MusickBridgePlugin extends Plugin {
     private static final long STREAM_CACHE_TTL_MS = 10 * 60 * 1000L;
     private final ConcurrentHashMap<String, CachedStreamInfo> streamCache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<StreamInfo>> inFlightStreams = new ConcurrentHashMap<>();
+    private final List<QueueEntry> nativeQueue = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile int nativeIndex = -1;
+    private volatile String nativeRepeatMode = "off";
     private ListenableFuture<MediaController> controllerFuture;
+
+    private static final class QueueEntry {
+        final String videoId;
+        final String title;
+        final String artist;
+        final String coverUrl;
+
+        QueueEntry(String videoId, String title, String artist, String coverUrl) {
+            this.videoId = videoId;
+            this.title = title;
+            this.artist = artist;
+            this.coverUrl = coverUrl;
+        }
+    }
 
     private static final class CachedStreamInfo {
         final StreamInfo info;
@@ -121,17 +138,101 @@ public class MusickBridgePlugin extends Plugin {
 
             @Override
             public void onTrackEnded() {
+                if (handleNativeAdvance(true)) {
+                    return;
+                }
                 notifyListeners("playbackEnded", new JSObject());
             }
 
             @Override
             public void onMediaAction(String action) {
+                if ("next".equals(action) && handleNativeAdvance(false)) {
+                    return;
+                }
+                if ("previous".equals(action) && handleNativePrevious()) {
+                    return;
+                }
                 JSObject data = new JSObject();
                 data.put("action", action);
                 notifyListeners("mediaAction", data);
             }
         });
         ensureServiceStarted();
+    }
+
+    private boolean handleNativeAdvance(boolean isNaturalEnd) {
+        int size = nativeQueue.size();
+        if (size == 0) return false;
+
+        int nextIdx;
+        if (isNaturalEnd && "one".equals(nativeRepeatMode)) {
+            nextIdx = Math.max(0, Math.min(nativeIndex, size - 1));
+        } else if (nativeIndex + 1 < size) {
+            nextIdx = nativeIndex + 1;
+        } else if ("all".equals(nativeRepeatMode)) {
+            nextIdx = 0;
+        } else {
+            return false;
+        }
+        playQueueIndexNatively(nextIdx);
+        return true;
+    }
+
+    private boolean handleNativePrevious() {
+        int size = nativeQueue.size();
+        if (size == 0) return false;
+        MusickPlaybackService svc = MusickPlaybackService.getInstance();
+        if (svc != null && svc.getCurrentPositionSec() > 3.0) {
+            svc.seekToSeconds(0.0);
+            return true;
+        }
+        int prevIdx = nativeIndex > 0 ? nativeIndex - 1 : ("all".equals(nativeRepeatMode) ? size - 1 : 0);
+        playQueueIndexNatively(prevIdx);
+        return true;
+    }
+
+    private void playQueueIndexNatively(int targetIndex) {
+        if (targetIndex < 0 || targetIndex >= nativeQueue.size()) return;
+        nativeIndex = targetIndex;
+        QueueEntry entry = nativeQueue.get(targetIndex);
+
+        JSObject changed = new JSObject();
+        changed.put("index", targetIndex);
+        notifyListeners("nativeTrackChanged", changed);
+
+        EXECUTOR.execute(() -> {
+            try {
+                playEntryNatively(entry, 0.0);
+            } catch (Throwable ignored) {
+                // Jika gagal di latar belakang, lompat ke lagu berikutnya
+                if (nativeIndex == targetIndex && targetIndex + 1 < nativeQueue.size()) {
+                    playQueueIndexNatively(targetIndex + 1);
+                }
+            }
+        });
+    }
+
+    private void playEntryNatively(QueueEntry entry, double startSec) throws Exception {
+        MusickPlaybackService svc = ensureServiceStarted();
+        if (svc == null) throw new IllegalStateException("Layanan pemutar audio belum siap");
+
+        File offlineFile = getOfflineFile(entry.videoId);
+        if (offlineFile.exists() && offlineFile.length() > 0) {
+            String fileUri = Uri.fromFile(offlineFile).toString();
+            svc.playUrl(fileUri, entry.title, entry.artist, entry.coverUrl, startSec);
+            return;
+        }
+
+        StreamInfo info = getOrFetchStreamInfo(entry.videoId);
+        List<AudioStream> audioStreams = info.getAudioStreams();
+        if (audioStreams == null || audioStreams.isEmpty()) {
+            throw new IllegalStateException("Stream audio tidak ditemukan");
+        }
+        AudioStream best = Collections.max(
+                audioStreams,
+                Comparator.comparingInt(AudioStream::getAverageBitrate)
+        );
+        svc.playUrl(best.getContent(), entry.title, entry.artist, entry.coverUrl, startSec);
     }
 
     private synchronized MusickPlaybackService ensureServiceStarted() {
@@ -513,6 +614,7 @@ public class MusickBridgePlugin extends Plugin {
     public void getPlaybackState(PluginCall call) {
         MusickPlaybackService svc = MusickPlaybackService.getInstance();
         JSObject res = new JSObject();
+        res.put("currentIndex", nativeIndex);
         if (svc == null) {
             res.put("status", "idle");
             res.put("positionSec", 0.0);
@@ -526,6 +628,34 @@ public class MusickBridgePlugin extends Plugin {
             res.put("durationSec", svc.getDurationSec());
             call.resolve(res);
         });
+    }
+
+    @PluginMethod
+    public void syncQueue(PluginCall call) {
+        JSArray arr = call.getArray("queue");
+        int currentIdx = call.getInt("currentIndex", -1);
+        String repeat = call.getString("repeatMode", "off");
+
+        java.util.List<QueueEntry> nextList = new java.util.ArrayList<>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                String vid = item.optString("videoId", "").trim();
+                if (vid.isEmpty()) continue;
+                nextList.add(new QueueEntry(
+                        vid,
+                        item.optString("title", "Musick"),
+                        item.optString("artist", ""),
+                        item.optString("coverUrl", "")
+                ));
+            }
+        }
+        nativeQueue.clear();
+        nativeQueue.addAll(nextList);
+        nativeIndex = currentIdx;
+        nativeRepeatMode = repeat != null ? repeat : "off";
+        call.resolve();
     }
 
     @PluginMethod
