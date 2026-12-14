@@ -560,10 +560,13 @@ public class MusickBridgePlugin extends Plugin {
         }
 
         EXECUTOR.execute(() -> {
+            MusickPlaybackService svc = ensureServiceStarted();
+            if (svc != null) {
+                svc.setPendingPlay(true);
+            }
             try {
                 File offlineFile = getOfflineFile(videoId);
                 if (offlineFile.exists() && offlineFile.length() > 0) {
-                    MusickPlaybackService svc = ensureServiceStarted();
                     if (svc == null) {
                         call.reject("Layanan pemutar audio belum siap");
                         return;
@@ -583,6 +586,7 @@ public class MusickBridgePlugin extends Plugin {
                 StreamInfo info = getOrFetchStreamInfo(videoId);
                 List<AudioStream> audioStreams = info.getAudioStreams();
                 if (audioStreams == null || audioStreams.isEmpty()) {
+                    if (svc != null) svc.setPendingPlay(false);
                     call.reject("Stream audio tidak ditemukan");
                     return;
                 }
@@ -591,7 +595,6 @@ public class MusickBridgePlugin extends Plugin {
                         Comparator.comparingInt(AudioStream::getAverageBitrate)
                 );
 
-                MusickPlaybackService svc = ensureServiceStarted();
                 if (svc == null) {
                     call.reject("Layanan pemutar audio belum siap");
                     return;
@@ -604,6 +607,7 @@ public class MusickBridgePlugin extends Plugin {
                 res.put("bitrateKbps", best.getAverageBitrate());
                 call.resolve(res);
             } catch (Throwable e) {
+                if (svc != null) svc.setPendingPlay(false);
                 call.reject("Gagal memutar lagu: " + e.getMessage());
             }
         });
@@ -713,8 +717,10 @@ public class MusickBridgePlugin extends Plugin {
         if (providers.isEmpty()) {
             providers.add("betterlyrics");
             providers.add("lrclib");
-            providers.add("lyricsplus");
             providers.add("kugou");
+            providers.add("paxsenix");
+            providers.add("lyricsplus");
+            providers.add("zemer");
             providers.add("youtube");
         }
 
@@ -738,6 +744,12 @@ public class MusickBridgePlugin extends Plugin {
                                 break;
                             case "kugou":
                                 result = fetchFromKuGou(cleanTitle, artist, durationSec);
+                                break;
+                            case "paxsenix":
+                                result = fetchFromPaxsenix(cleanTitle, artist);
+                                break;
+                            case "zemer":
+                                result = fetchFromZemer(cleanTitle, artist, durationSec);
                                 break;
                             case "youtube":
                                 if (!videoId.isEmpty()) {
@@ -1225,5 +1237,235 @@ public class MusickBridgePlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("videoIds", ids);
         call.resolve(res);
+    }
+
+    private JSObject fetchFromPaxsenix(String title, String artist) throws Exception {
+        String q = URLEncoder.encode((title + " " + artist).trim(), StandardCharsets.UTF_8.name());
+        String searchUrl = "https://lyrics.paxsenix.org/apple-music/search?q=" + q;
+        Request req = new Request.Builder().url(searchUrl).header("User-Agent", "Musick-Mobile").build();
+        try (Response res = NewPipeDownloader.getInstance().getClient().newCall(req).execute()) {
+            if (!res.isSuccessful() || res.body() == null) return null;
+            org.json.JSONArray arr = new org.json.JSONArray(res.body().string());
+            if (arr.length() == 0) return null;
+            String id = arr.getJSONObject(0).optString("id", "");
+            if (id.isEmpty()) return null;
+            Request lrcReq = new Request.Builder()
+                    .url("https://lyrics.paxsenix.org/apple-music/lyrics?id=" + URLEncoder.encode(id, StandardCharsets.UTF_8.name()))
+                    .header("User-Agent", "Musick-Mobile")
+                    .build();
+            try (Response lrcRes = NewPipeDownloader.getInstance().getClient().newCall(lrcReq).execute()) {
+                if (!lrcRes.isSuccessful() || lrcRes.body() == null) return null;
+                org.json.JSONObject obj = new org.json.JSONObject(lrcRes.body().string());
+                org.json.JSONArray content = obj.optJSONArray("content");
+                if (content == null || content.length() == 0) return null;
+                StringBuilder synced = new StringBuilder();
+                for (int i = 0; i < content.length(); i++) {
+                    org.json.JSONObject line = content.getJSONObject(i);
+                    long ms = line.optLong("timestamp", 0);
+                    String text = line.optString("text", "").trim();
+                    if (!text.isEmpty()) {
+                        long min = (ms / 1000) / 60;
+                        long sec = (ms / 1000) % 60;
+                        long cs = (ms % 1000) / 10;
+                        synced.append(String.format(java.util.Locale.US, "[%02d:%02d.%02d]%s\n", min, sec, cs, text));
+                    }
+                }
+                if (synced.length() == 0) return null;
+                JSObject out = new JSObject();
+                out.put("found", true);
+                out.put("syncedLyrics", synced.toString().trim());
+                out.put("source", "paxsenix");
+                return out;
+            }
+        }
+    }
+
+    private JSObject fetchFromZemer(String title, String artist, int durationSec) throws Exception {
+        StringBuilder url = new StringBuilder("https://search.zemer.io/lyrics/resolve?title=")
+                .append(URLEncoder.encode(title, StandardCharsets.UTF_8.name()))
+                .append("&artist=").append(URLEncoder.encode(artist, StandardCharsets.UTF_8.name()));
+        if (durationSec > 0) url.append("&duration=").append(durationSec);
+        Request req = new Request.Builder().url(url.toString()).header("User-Agent", "Musick-Mobile").build();
+        try (Response res = NewPipeDownloader.getInstance().getClient().newCall(req).execute()) {
+            if (!res.isSuccessful() || res.body() == null) return null;
+            org.json.JSONObject obj = new org.json.JSONObject(res.body().string());
+            String lrc = obj.optString("syncedLyrics", obj.optString("lrc", "")).trim();
+            String plain = obj.optString("plainLyrics", obj.optString("lyrics", "")).trim();
+            if (lrc.isEmpty() && plain.isEmpty()) return null;
+            JSObject out = new JSObject();
+            out.put("found", true);
+            if (!lrc.isEmpty()) out.put("syncedLyrics", lrc);
+            if (!plain.isEmpty()) out.put("plainLyrics", plain);
+            out.put("source", "zemer");
+            return out;
+        }
+    }
+
+    @PluginMethod
+    public void translateLyrics(PluginCall call) {
+        String provider = call.getString("provider", "OpenRouter");
+        String text = call.getString("text", "");
+        String targetLanguage = call.getString("targetLanguage", "id");
+        String apiKey = call.getString("apiKey", "");
+        String baseUrl = call.getString("baseUrl", "");
+        String model = call.getString("model", "");
+        String formality = call.getString("formality", "default");
+        String customSystemPrompt = call.getString("customSystemPrompt", "");
+        int maxRetries = call.getInt("maxRetries", 2);
+
+        EXECUTOR.execute(() -> {
+            try {
+                String translated = LyricsTranslator.translate(
+                        provider, text, targetLanguage, apiKey, baseUrl, model, formality, customSystemPrompt, maxRetries
+                );
+                JSObject out = new JSObject();
+                out.put("translatedText", translated);
+                call.resolve(out);
+            } catch (Exception e) {
+                call.reject(e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void searchAutoEq(PluginCall call) {
+        String query = call.getString("query", "");
+        EXECUTOR.execute(() -> {
+            try {
+                org.json.JSONArray arr = AutoEqRepository.searchProfiles(query);
+                JSObject out = new JSObject();
+                out.put("profiles", new JSArray(arr.toString()));
+                call.resolve(out);
+            } catch (Exception e) {
+                call.reject(e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void applyAutoEqProfile(PluginCall call) {
+        String path = call.getString("path", "").trim();
+        if (path.isEmpty()) {
+            call.reject("path is required");
+            return;
+        }
+        EXECUTOR.execute(() -> {
+            try {
+                org.json.JSONObject profile = AutoEqRepository.fetchProfileFromGitHub(path);
+                AutoEqRepository.saveActiveProfile(getContext(), profile);
+                MusickPlaybackService svc = ensureServiceStarted();
+                if (svc != null) {
+                    svc.setEqProfile(true, profile.optDouble("preamp", 0.0), AutoEqRepository.toProcessorBands(profile));
+                }
+                JSObject out = new JSObject();
+                out.put("profile", new JSObject(profile.toString()));
+                call.resolve(out);
+            } catch (Exception e) {
+                call.reject(e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void clearEqProfile(PluginCall call) {
+        AutoEqRepository.saveActiveProfile(getContext(), null);
+        MusickPlaybackService svc = MusickPlaybackService.getInstance();
+        if (svc != null) {
+            svc.setEqProfile(false, 0.0, Collections.emptyList());
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getEqState(PluginCall call) {
+        org.json.JSONObject active = AutoEqRepository.loadActiveProfile(getContext());
+        JSObject out = new JSObject();
+        out.put("enabled", active != null);
+        if (active != null) {
+            try {
+                out.put("profile", new JSObject(active.toString()));
+            } catch (Exception ignored) {}
+        }
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void setLastFmConfig(PluginCall call) {
+        String apiKey = call.getString("apiKey", "");
+        String apiSecret = call.getString("apiSecret", "");
+        String sessionKey = call.getString("sessionKey", "");
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        boolean useNowPlaying = Boolean.TRUE.equals(call.getBoolean("useNowPlaying", true));
+        LastFmClient.saveConfig(getContext(), apiKey, apiSecret, sessionKey, enabled, useNowPlaying);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void authenticateLastFm(PluginCall call) {
+        String apiKey = call.getString("apiKey", "");
+        String apiSecret = call.getString("apiSecret", "");
+        String username = call.getString("username", "");
+        String password = call.getString("password", "");
+        EXECUTOR.execute(() -> {
+            try {
+                String sessionKey = LastFmClient.authenticateMobileSession(apiKey, apiSecret, username, password);
+                LastFmClient.saveConfig(getContext(), apiKey, apiSecret, sessionKey, true, true);
+                JSObject out = new JSObject();
+                out.put("sessionKey", sessionKey);
+                call.resolve(out);
+            } catch (Exception e) {
+                call.reject(e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setDiscordConfig(PluginCall call) {
+        String token = call.getString("token", "");
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        DiscordRpcManager.saveConfig(getContext(), token, enabled);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void recognizeMusic(PluginCall call) {
+        int durationSec = call.getInt("durationSec", 5);
+        EXECUTOR.execute(() -> {
+            try {
+                org.json.JSONObject result = ShazamRecognizer.recognizeFromMic(getContext(), durationSec);
+                call.resolve(new JSObject(result.toString()));
+            } catch (Exception e) {
+                call.reject(e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void checkForUpdate(PluginCall call) {
+        String repo = call.getString("repo", "MetrolistGroup/Metrolist").trim();
+        EXECUTOR.execute(() -> {
+            try {
+                Request req = new Request.Builder()
+                        .url("https://api.github.com/repos/" + repo + "/releases/latest")
+                        .header("Accept", "application/vnd.github.v3+json")
+                        .header("User-Agent", "Musick-Mobile")
+                        .build();
+                try (Response res = NewPipeDownloader.getInstance().getClient().newCall(req).execute()) {
+                    if (!res.isSuccessful() || res.body() == null) {
+                        call.reject("HTTP " + res.code());
+                        return;
+                    }
+                    org.json.JSONObject json = new org.json.JSONObject(res.body().string());
+                    JSObject out = new JSObject();
+                    out.put("tagName", json.optString("tag_name", ""));
+                    out.put("name", json.optString("name", ""));
+                    out.put("htmlUrl", json.optString("html_url", ""));
+                    out.put("body", json.optString("body", ""));
+                    call.resolve(out);
+                }
+            } catch (Exception e) {
+                call.reject(e.getMessage());
+            }
+        });
     }
 }

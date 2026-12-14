@@ -24,10 +24,14 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
@@ -50,9 +54,12 @@ public class MusickPlaybackService extends MediaSessionService {
 
     private ExoPlayer player;
     private MediaSession mediaSession;
+    private final CustomEqualizerAudioProcessor eqProcessor = new CustomEqualizerAudioProcessor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean canGoNext = true;
     private boolean canGoPrevious = true;
+    private String currentTitle = "";
+    private String currentArtist = "";
 
     private final Runnable progressTicker = new Runnable() {
         @Override
@@ -80,6 +87,12 @@ public class MusickPlaybackService extends MediaSessionService {
         instance = this;
         ensureNotificationChannel();
         startForegroundSafely();
+        LastFmClient.loadConfig(this);
+        DiscordRpcManager.loadConfig(this);
+        org.json.JSONObject savedEq = AutoEqRepository.loadActiveProfile(this);
+        if (savedEq != null) {
+            eqProcessor.setProfile(true, savedEq.optDouble("preamp", 0.0), AutoEqRepository.toProcessorBands(savedEq));
+        }
 
         OkHttpDataSource.Factory okHttpFactory =
                 new OkHttpDataSource.Factory(NewPipeDownloader.getInstance().getClient())
@@ -91,7 +104,23 @@ public class MusickPlaybackService extends MediaSessionService {
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .build();
 
-        player = new ExoPlayer.Builder(this)
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this) {
+            @Nullable
+            @Override
+            protected AudioSink buildAudioSink(
+                    @NonNull android.content.Context context,
+                    boolean enableFloatOutput,
+                    boolean enableAudioTrackPlaybackParams
+            ) {
+                return new DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setAudioProcessors(new AudioProcessor[]{eqProcessor})
+                        .build();
+            }
+        };
+
+        player = new ExoPlayer.Builder(this, renderersFactory)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory))
                 .setAudioAttributes(audioAttributes, true)
                 .setHandleAudioBecomingNoisy(true)
@@ -130,6 +159,7 @@ public class MusickPlaybackService extends MediaSessionService {
             @Override
             public void onIsPlayingChanged(boolean isPlaying) {
                 emitState(null);
+                DiscordRpcManager.updatePresence(currentTitle, currentArtist, isPlaying);
                 mainHandler.removeCallbacks(progressTicker);
                 if (isPlaying) {
                     mainHandler.post(progressTicker);
@@ -228,9 +258,15 @@ public class MusickPlaybackService extends MediaSessionService {
         return mediaSession;
     }
 
+    private volatile boolean pendingPlay = false;
+
+    public void setPendingPlay(boolean pending) {
+        this.pendingPlay = pending;
+    }
+
     @Override
     public void onTaskRemoved(@Nullable Intent rootIntent) {
-        if (player == null || !player.getPlayWhenReady()) {
+        if (player == null || (!player.getPlayWhenReady() && !pendingPlay)) {
             stopSelf();
         }
     }
@@ -255,9 +291,11 @@ public class MusickPlaybackService extends MediaSessionService {
     public void playUrl(String url, String title, String artist, String coverUrl, double startSec) {
         mainHandler.post(() -> {
             if (player == null) return;
+            currentTitle = title != null ? title : "Musick";
+            currentArtist = artist != null ? artist : "";
             MediaMetadata.Builder meta = new MediaMetadata.Builder()
-                    .setTitle(title != null ? title : "Musick")
-                    .setArtist(artist != null ? artist : "");
+                    .setTitle(currentTitle)
+                    .setArtist(currentArtist);
             if (coverUrl != null && !coverUrl.isEmpty()) {
                 meta.setArtworkUri(Uri.parse(coverUrl));
             }
@@ -271,6 +309,9 @@ public class MusickPlaybackService extends MediaSessionService {
             }
             player.prepare();
             player.play();
+            pendingPlay = false;
+            LastFmClient.onSongStart(currentTitle, currentArtist, Math.max(0L, player.getDuration()));
+            DiscordRpcManager.updatePresence(currentTitle, currentArtist, true);
             mainHandler.removeCallbacks(progressTicker);
             mainHandler.post(progressTicker);
         });
@@ -298,6 +339,10 @@ public class MusickPlaybackService extends MediaSessionService {
     public void setNavAvailability(boolean hasNext, boolean hasPrevious) {
         this.canGoNext = hasNext;
         this.canGoPrevious = hasPrevious;
+    }
+
+    public void setEqProfile(boolean enabled, double preampDb, java.util.List<CustomEqualizerAudioProcessor.Band> bands) {
+        eqProcessor.setProfile(enabled, preampDb, bands);
     }
 
     public synchronized String getCurrentStatus() {
