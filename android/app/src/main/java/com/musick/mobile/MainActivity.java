@@ -1,10 +1,15 @@
 package com.musick.mobile;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import android.webkit.WebResourceRequest;
@@ -41,6 +46,8 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         }
+
+        requestBatteryOptimizationExemptionOnce();
 
         this.bridge.setWebViewClient(new BridgeWebViewClient(this.bridge) {
             @Override
@@ -117,6 +124,23 @@ public class MainActivity extends BridgeActivity {
             );
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private void requestBatteryOptimizationExemptionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) return;
+            SharedPreferences prefs = getSharedPreferences("musick_prefs", MODE_PRIVATE);
+            if (prefs.getBoolean("battery_opt_prompted", false)) return;
+            prefs.edit().putBoolean("battery_opt_prompted", true).apply();
+
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Throwable ignored) {
         }
     }
 }

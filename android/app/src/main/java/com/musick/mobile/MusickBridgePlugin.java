@@ -202,12 +202,24 @@ public class MusickBridgePlugin extends Plugin {
         notifyListeners("nativeTrackChanged", changed);
 
         EXECUTOR.execute(() -> {
+            android.os.PowerManager.WakeLock wakeLock = null;
             try {
+                android.os.PowerManager pm = (android.os.PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "MusickMobile:Transition");
+                    wakeLock.acquire(15_000L);
+                }
                 playEntryNatively(entry, 0.0);
             } catch (Throwable ignored) {
                 // Jika gagal di latar belakang, lompat ke lagu berikutnya
                 if (nativeIndex == targetIndex && targetIndex + 1 < nativeQueue.size()) {
                     playQueueIndexNatively(targetIndex + 1);
+                }
+            } finally {
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    try {
+                        wakeLock.release();
+                    } catch (Throwable ignored) {}
                 }
             }
         });
