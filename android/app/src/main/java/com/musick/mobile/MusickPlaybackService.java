@@ -1,14 +1,21 @@
 package com.musick.mobile;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
@@ -16,6 +23,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
@@ -34,6 +42,8 @@ public class MusickPlaybackService extends MediaSessionService {
 
     private static final String DEFAULT_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    private static final String CHANNEL_ID = "musick_playback_channel";
+    private static final int FALLBACK_NOTIFICATION_ID = 1001;
 
     private static volatile MusickPlaybackService instance;
     private static volatile PlaybackListener listener;
@@ -68,6 +78,8 @@ public class MusickPlaybackService extends MediaSessionService {
     public void onCreate() {
         super.onCreate();
         instance = this;
+        ensureNotificationChannel();
+        startForegroundSafely();
 
         OkHttpDataSource.Factory okHttpFactory =
                 new OkHttpDataSource.Factory(NewPipeDownloader.getInstance().getClient())
@@ -85,6 +97,19 @@ public class MusickPlaybackService extends MediaSessionService {
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build();
+
+        TrackSelectionParameters.AudioOffloadPreferences offloadPrefs =
+                new TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                        .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
+                        .setIsGaplessSupportRequired(false)
+                        .setIsSpeedChangeSupportRequired(false)
+                        .build();
+        player.setTrackSelectionParameters(
+                player.getTrackSelectionParameters()
+                        .buildUpon()
+                        .setAudioOffloadPreferences(offloadPrefs)
+                        .build()
+        );
 
         player.addListener(new Player.Listener() {
             @Override
@@ -163,6 +188,38 @@ public class MusickPlaybackService extends MediaSessionService {
             builder.setSessionActivity(sessionActivity);
         }
         mediaSession = builder.build();
+    }
+
+    private void ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null && manager.getNotificationChannel(CHANNEL_ID) == null) {
+                NotificationChannel channel = new NotificationChannel(
+                        CHANNEL_ID,
+                        "Pemutar Musik",
+                        NotificationManager.IMPORTANCE_LOW
+                );
+                channel.setShowBadge(false);
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private void startForegroundSafely() {
+        try {
+            Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setContentTitle("Musick")
+                    .setContentText("Memutar audio di latar belakang")
+                    .setSmallIcon(android.R.drawable.ic_media_play)
+                    .setOngoing(true)
+                    .setSilent(true)
+                    .build();
+            int fgsType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    : 0;
+            ServiceCompat.startForeground(this, FALLBACK_NOTIFICATION_ID, notification, fgsType);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Nullable

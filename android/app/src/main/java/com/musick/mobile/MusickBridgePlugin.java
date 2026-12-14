@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 
+import androidx.core.content.ContextCompat;
 import androidx.media3.session.MediaController;
 import androidx.media3.session.SessionToken;
 
@@ -233,6 +234,23 @@ public class MusickBridgePlugin extends Plugin {
                 Comparator.comparingInt(AudioStream::getAverageBitrate)
         );
         svc.playUrl(best.getContent(), entry.title, entry.artist, entry.coverUrl, startSec);
+        prefetchNextInQueue();
+    }
+
+    private void prefetchNextInQueue() {
+        int nextIdx = nativeIndex + 1;
+        if (nextIdx < 0 || nextIdx >= nativeQueue.size()) return;
+        QueueEntry nextEntry = nativeQueue.get(nextIdx);
+        if (nextEntry == null || nextEntry.videoId == null || nextEntry.videoId.isEmpty()) return;
+        File offlineFile = getOfflineFile(nextEntry.videoId);
+        if (offlineFile.exists() && offlineFile.length() > 0) return;
+
+        EXECUTOR.execute(() -> {
+            try {
+                getOrFetchStreamInfo(nextEntry.videoId);
+            } catch (Throwable ignored) {
+            }
+        });
     }
 
     private synchronized MusickPlaybackService ensureServiceStarted() {
@@ -245,7 +263,7 @@ public class MusickBridgePlugin extends Plugin {
             controllerFuture = new MediaController.Builder(ctx, token).buildAsync();
         }
         Intent intent = new Intent(ctx, MusickPlaybackService.class);
-        ctx.startService(intent);
+        ContextCompat.startForegroundService(ctx, intent);
         for (int i = 0; i < 30; i++) {
             svc = MusickPlaybackService.getInstance();
             if (svc != null) return svc;
