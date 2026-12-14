@@ -57,6 +57,26 @@ export interface MusickBridgePlugin {
   downloadTrack(options: { videoId: string }): Promise<{ videoId: string; sizeBytes: number }>;
   deleteOfflineTrack(options: { videoId: string }): Promise<void>;
   listOfflineIds(): Promise<{ videoIds: string[] }>;
+  translateLyrics(options: {
+    provider: 'DeepL' | 'OpenRouter' | 'OpenAI' | 'Anthropic' | 'Gemini' | 'Mistral' | 'xAI' | 'Perplexity' | 'Inception Labs' | 'Custom';
+    text: string;
+    targetLanguage: string;
+    apiKey: string;
+    baseUrl?: string;
+    model?: string;
+    formality?: string;
+    customSystemPrompt?: string;
+    maxRetries?: number;
+  }): Promise<{ translatedText: string }>;
+  searchAutoEq(options: { query?: string }): Promise<{ profiles: Array<{ name: string; path: string }> }>;
+  applyAutoEqProfile(options: { path: string }): Promise<{ profile: { id: string; name: string; preamp: number; bands: Array<{ frequency: number; gain: number; q: number }> } }>;
+  clearEqProfile(): Promise<void>;
+  getEqState(): Promise<{ enabled: boolean; profile?: { id: string; name: string; preamp: number } }>;
+  setLastFmConfig(options: { apiKey: string; apiSecret: string; sessionKey: string; enabled: boolean; useNowPlaying?: boolean }): Promise<void>;
+  authenticateLastFm(options: { apiKey: string; apiSecret: string; username: string; password: string }): Promise<{ sessionKey: string }>;
+  setDiscordConfig(options: { token: string; enabled: boolean }): Promise<void>;
+  recognizeMusic(options?: { durationSec?: number }): Promise<{ matched: boolean; title?: string; artist?: string; coverUrl?: string }>;
+  checkForUpdate(options?: { repo?: string }): Promise<{ tagName: string; name: string; htmlUrl: string; body: string }>;
   addListener(
     eventName: 'playbackState',
     listenerFunc: (event: NativePlaybackStateEvent) => void
